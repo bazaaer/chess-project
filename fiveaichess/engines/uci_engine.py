@@ -1,3 +1,5 @@
+from typing import Any
+
 import chess
 
 from fiveaichess.agents.agent import Agent
@@ -5,7 +7,7 @@ from fiveaichess.agents.agent import Agent
 
 class UCIEngine():
 
-    option_definitions: dict[str, dict[str, any]] = {}
+    option_definitions: dict[str, dict[str, Any]] = {}
     
     def __init__(self, agent: Agent) -> None:
         self.agent = agent
@@ -63,11 +65,21 @@ class UCIEngine():
                     for move in moves:
                         board.push_uci(move)
 
+                case ['position', 'fen', *args] if 'moves' in args:
+                    index = args.index('moves')
+                    board = chess.Board(' '.join(args[:index]))
+                    for move in args[index + 1:]:
+                        board.push_uci(move)
+
+                case ['position', 'fen', *fen]:
+                    board = chess.Board(' '.join(fen))
+
                 case ['go', *args]:
                     it = iter(args)
                     known_keys = {'wtime', 'btime', 'winc', 'binc', 'movestogo', 'depth', 'nodes', 'mate', 'movetime'}
                     constraints = {key: int(next(it)) for key in it if key in known_keys}
-                    print(f'bestmove {self.agent.calculate_move(board, constraints)}')
+                    move = self.agent.calculate_move(board, constraints)
+                    print(f'bestmove {move}')
 
                 case ['quit']:
                     break
@@ -90,7 +102,7 @@ class UCIEngine():
                     pass
                 case 'combo':
                     o_vars = definition['vars']
-                    for o_var in o_vars.spit(' '):
+                    for o_var in o_vars.split(' '):
                         declaration += f" var {o_var}"
                 case 'button':
                     pass
