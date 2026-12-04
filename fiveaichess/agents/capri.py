@@ -6,6 +6,7 @@ from time import monotonic
 import chess
 
 from fiveaichess.agents.agent import Agent
+from fiveaichess.agents.move_ordering import MoveOrdering
 from fiveaichess.config import InferenceConfig
 from fiveaichess.agents.transpositions import (
     Entry, PositionKeys, TranspositionTable, search_score, stored_score,
@@ -91,6 +92,7 @@ class capri(Agent):
         config = self.search_config
         keys = PositionKeys(board) if config.transposition_table or config.tt_move_ordering else None
         table = TranspositionTable(config.tt_entries) if keys is not None else None
+        ordering = MoveOrdering(config)
         tt_hits = 0
         qnodes = 0
 
@@ -146,26 +148,19 @@ class capri(Agent):
                         tt_hits += 1
                         return value, entry.move
 
-            # Try the last completed iteration's best root move first.
-            ordered_moves = sorted(
-                moves,
-                key=lambda move: (
-                    config.tt_move_ordering and entry is not None and move == entry.move,
-                    ply == 0 and move == best_move,
-                    bool(move.promotion) or board.is_capture(move),
-                ),
-                reverse=True,
-            )
+            tt_move = entry.move if config.tt_move_ordering and entry is not None else None
+            ordered_moves = ordering.order(board, moves, ply, tt_move, best_move if ply == 0 else None)
+            track_position = keys is not None and depth > 1
             selected_move = None
             for move in ordered_moves:
                 push(move)
                 try:
-                    if keys is not None:
+                    if track_position:
                         keys.advance(board)
                     try:
                         score, _ = minimax(depth - 1, alpha, beta, ply + 1)
                     finally:
-                        if keys is not None:
+                        if track_position:
                             keys.restore()
                 finally:
                     pop()
@@ -179,6 +174,8 @@ class capri(Agent):
                         best_score, selected_move = score, move
                     beta = min(beta, best_score)
                 if alpha >= beta:
+                    if config.killer_moves or config.history_heuristic:
+                        ordering.cutoff(board, move, ply, depth)
                     break
             if table is not None and not quiescing:
                 bound = ("upper" if best_score <= original_alpha

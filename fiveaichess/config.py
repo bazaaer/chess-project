@@ -139,6 +139,9 @@ class InferenceConfig:
     transposition_table: bool = False
     tt_entries: int = 65536
     tt_move_ordering: bool = False
+    mvv_lva: bool = False
+    killer_moves: bool = False
+    history_heuristic: bool = False
     search_debug: bool = False
     telemetry: Path | None = None
 
