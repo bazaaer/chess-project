@@ -46,6 +46,24 @@ go depth 2
 quit
 ```
 
+### Switch Capri evaluators
+
+```bash
+# Material baseline
+python -u -m fiveaichess.engines.capri_engine --evaluator material
+
+# Neural evaluator using data/capri_training/capri_mlp.pt
+python -u -m fiveaichess.engines.capri_engine --evaluator neural
+
+# Neural evaluator using another saved checkpoint
+python -u -m fiveaichess.engines.capri_engine --evaluator neural --checkpoint data/capri_training/another_run.pt
+```
+
+For En Croissant, copy the Capri launcher to a separate file for each version
+you want to compare. Append the corresponding evaluator and checkpoint arguments
+to the command that runs `capri_engine`. Register each launcher with its own
+name, UUID, and path in `engines.json` using the steps below.
+
 ## 3. Create launchers for En Croissant
 
 Install En Croissant for your platform, open it once, then close it. On Linux, make the AppImage executable with `chmod +x` before launching it. If you already have the local installation, launch it with `~/.local/bin/en-croissant`. On Windows, run the installer and open En Croissant from the Start menu. [Official installation instructions](https://encroissant.org/docs/getting-started)
