@@ -77,7 +77,8 @@ def search(agent, board, constraints, state):
     move = agent.calculate_move(board, constraints)
     elapsed = perf_counter() - start
     return move, {"nodes": state["nodes"], "depth": state["depth"], "seconds": elapsed,
-                  "stop_reason": state["reason"]}
+                  "stop_reason": state["reason"], "tt_hits": state.get("tt_hits", 0),
+                  "qnodes": state.get("qnodes", 0)}
 
 
 def summarize(searches):
@@ -87,6 +88,8 @@ def summarize(searches):
     return {"searches": count, "nodes": nodes, "nodes_per_second": nodes / seconds if seconds else None,
             "mean_depth": sum(record["depth"] for record in searches) / count if count else None,
             "mean_move_seconds": seconds / count if count else None,
+            "tt_hits": sum(record["tt_hits"] for record in searches),
+            "qnodes": sum(record["qnodes"] for record in searches),
             "max_depth": max((record["depth"] for record in searches), default=None),
             "stop_reasons": dict(Counter(record["stop_reason"] for record in searches))}
 
