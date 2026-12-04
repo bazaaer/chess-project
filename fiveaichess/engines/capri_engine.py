@@ -1,4 +1,5 @@
 import argparse
+import logging
 from pathlib import Path
 
 from fiveaichess.agents.capri import capri
@@ -15,7 +16,10 @@ def main() -> None:
     parser.add_argument(
         "--checkpoint", type=Path, help=f"Neural weights (default: {DEFAULT_CHECKPOINT})"
     )
+    parser.add_argument("--search-debug", action="store_true", help="Log completed depths to stderr")
     args = parser.parse_args()
+    if args.search_debug:
+        logging.basicConfig(level=logging.DEBUG, format="%(message)s")
 
     if args.evaluator == "neural":
         checkpoint = args.checkpoint or DEFAULT_CHECKPOINT
