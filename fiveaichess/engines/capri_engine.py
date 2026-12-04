@@ -41,7 +41,9 @@ def main() -> None:
                                      argument_default=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--evaluator", choices=("material", "neural"))
-    parser.add_argument("--checkpoint", type=Path)
+    checkpoint_args = parser.add_mutually_exclusive_group()
+    checkpoint_args.add_argument("--checkpoint", type=Path)
+    checkpoint_args.add_argument("--no-checkpoint", dest="checkpoint", action="store_const", const=None)
     parser.add_argument("--device", choices=("cpu",))
     parser.add_argument("--cpu-threads", type=int)
     parser.add_argument("--encoder", choices=("piece-map", "bitboards"))
@@ -52,7 +54,10 @@ def main() -> None:
     parser.add_argument("--stable-score-change-cp", type=int)
     parser.add_argument("--search-debug", action=argparse.BooleanOptionalAction,
                         help="Log completed depths to stderr")
-    parser.add_argument("--telemetry", type=Path, help="Append structured search events to this JSONL file")
+    telemetry_args = parser.add_mutually_exclusive_group()
+    telemetry_args.add_argument("--telemetry", type=Path,
+                                help="Append structured search events to this JSONL file")
+    telemetry_args.add_argument("--no-telemetry", dest="telemetry", action="store_const", const=None)
     overrides = vars(parser.parse_args())
     try:
         config = load_config(InferenceConfig, overrides.pop("config", None), overrides)

@@ -54,7 +54,7 @@ class Position(NamedTuple):
     board: chess.Board
 
 
-def split_for(piece_placement: str, seed: int, percentages=(90, 5, 5)) -> str:
+def split_for(piece_placement: str, seed: int, percentages=PreprocessingConfig.split_percentages) -> str:
     digest = hashlib.blake2b(f"{seed}:{piece_placement}".encode("ascii"), digest_size=8).digest()
     bucket = int.from_bytes(digest, "little") % 100
     train, validation, _ = percentages
@@ -122,26 +122,34 @@ def verify_perspective(paths, perspective, stockfish, source_batch_size, min_dep
     """Check for a sign inversion on decisive Black-to-move reference positions."""
     import chess.engine
 
-    deltas = []
+    agreements = []
+    seen = set()
     rejected = Counter()
     inspected = 0
+    rng = random.Random(seed)
     with chess.engine.SimpleEngine.popen_uci(str(stockfish.resolve()), timeout=30) as engine:
-        with closing(source_rows(paths[0], source_batch_size, random.Random(seed))) as rows:
-            for row in rows:
-                inspected += 1
-                position = validate_position(row, perspective, min_depth, rejected)
-                if (position and position.board.turn == chess.BLACK
-                        and 150 <= abs(position.cp) <= 1500):
-                    result = engine.analyse(position.board, chess.engine.Limit(depth=15))
-                    reference = result["score"].white().score()
-                    if reference is not None and abs(reference) >= 100:
-                        deltas.append((position.cp > 0) == (reference > 0))
-                if len(deltas) == 12 or inspected == 10_000:
-                    break
-    if len(deltas) < 6 or sum(deltas) / len(deltas) < 0.8:
+        for path in paths:
+            with closing(source_rows(path, source_batch_size, rng)) as rows:
+                for row in rows:
+                    inspected += 1
+                    position = validate_position(row, perspective, min_depth, rejected)
+                    if (position and position.board.turn == chess.BLACK
+                            and 150 <= abs(position.cp) <= 1500):
+                        placement = position.board.board_fen()
+                        if placement not in seen:
+                            seen.add(placement)
+                            result = engine.analyse(position.board, chess.engine.Limit(depth=15))
+                            reference = result["score"].white().score()
+                            if reference is not None and abs(reference) >= 100:
+                                agreements.append((position.cp > 0) == (reference > 0))
+                    if len(agreements) == 12 or inspected == 10_000:
+                        break
+            if len(agreements) == 12 or inspected == 10_000:
+                break
+    if len(agreements) < 6 or sum(agreements) / len(agreements) < 0.8:
         raise ValueError(f"Score perspective {perspective!r} unverified: "
-                         f"{sum(deltas)}/{len(deltas)} reference signs agreed")
-    return {"sign_agreements": sum(deltas), "references": len(deltas), "reference_depth": 15}
+                         f"{sum(agreements)}/{len(agreements)} reference signs agreed")
+    return {"sign_agreements": sum(agreements), "references": len(agreements), "reference_depth": 15}
 
 
 def check_batch(rows, perspective, min_depth):
@@ -152,10 +160,10 @@ def check_batch(rows, perspective, min_depth):
     return results
 
 
-def validate_rows(rows, perspective, min_depth, pool, workers, batch_size):
+def validate_rows(rows, perspective, min_depth, rejected, pool, workers, batch_size):
     if pool is None:
         for row in rows:
-            yield from check_batch([row], perspective, min_depth)
+            yield validate_position(row, perspective, min_depth, rejected)
         return
     check = partial(check_batch, perspective=perspective, min_depth=min_depth)
     while True:
@@ -164,7 +172,9 @@ def validate_rows(rows, perspective, min_depth, pool, workers, batch_size):
         if not work:
             break
         for results in pool.map(check, work):
-            yield from results
+            for position, reasons in results:
+                rejected.update(reasons)
+                yield position
 
 
 def write_shard(path: Path, records: list[Position], format_name: str, compression: str) -> None:
@@ -194,11 +204,15 @@ def write_shard(path: Path, records: list[Position], format_name: str, compressi
 
 
 def preprocess(source: Path, output: Path, *, format_name: str, perspective: str,
-               max_positions: int, min_depth: int = 0, seed: int = 42,
-               source_batch_size: int = 4096, shard_rows: int = 16_384,
-               max_output_bytes: int = 18_000_000_000, revision: str | None = None,
-               stockfish: Path | None = None, split_percentages=(90, 5, 5),
-               compression: str = "zstd", workers: int = 0) -> dict:
+               max_positions: int, min_depth: int = PreprocessingConfig.min_depth,
+               seed: int = PreprocessingConfig.seed,
+               source_batch_size: int = PreprocessingConfig.source_batch_size,
+               shard_rows: int = PreprocessingConfig.shard_rows,
+               max_output_bytes: int = PreprocessingConfig.max_output_bytes,
+               revision: str | None = None, stockfish: Path | None = None,
+               split_percentages=PreprocessingConfig.split_percentages,
+               compression: str = PreprocessingConfig.compression,
+               workers: int = PreprocessingConfig.workers) -> dict:
     if format_name not in FORMATS or perspective not in PERSPECTIVES:
         raise ValueError("Select a supported storage format and explicit source score perspective")
     PreprocessingConfig(format=format_name, compression=compression, min_depth=min_depth,
@@ -252,9 +266,9 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
             quota = (remaining + files_left - 1) // files_left
             retained = 0
             with closing(source_rows(path, source_batch_size, rng)) as rows:
-                validated = validate_rows(rows, perspective, min_depth, pool, workers, source_batch_size)
-                for position, reasons in validated:
-                    rejected.update(reasons)
+                validated = validate_rows(rows, perspective, min_depth, rejected, pool, workers,
+                                          source_batch_size)
+                for position in validated:
                     if position is None:
                         continue
                     split = split_for(position.board.board_fen(), seed, split_percentages)

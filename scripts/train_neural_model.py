@@ -54,6 +54,8 @@ def resolve_device(config: TrainingConfig) -> torch.device:
             device.index is not None and device.index >= torch.cuda.device_count()
         ):
             raise ValueError(f"Requested device {device} is unavailable")
+        if device.index is None:
+            device = torch.device("cuda", torch.cuda.current_device())
         with torch.cuda.device(device):
             if config.precision == "bf16" and not torch.cuda.is_bf16_supported():
                 raise ValueError(f"Device {device} does not support bf16")

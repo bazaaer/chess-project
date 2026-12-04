@@ -4,8 +4,10 @@ from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import chess
+import chess.engine
 import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
@@ -13,7 +15,7 @@ from torch.utils.data import DataLoader
 
 from fiveaichess.neural.dataset import (
     FORMATS, RECORDS, SPLITS, PositionBatches, decode_fens, load_manifest, preprocess,
-    split_for, validate_position,
+    split_for, validate_position, verify_perspective,
 )
 from fiveaichess.neural.encoding import decode_batch
 
@@ -59,6 +61,25 @@ class DatasetTests(unittest.TestCase):
         board.turn = chess.WHITE
         board.castling_rights = 0
         self.assertEqual(split_for(board.board_fen(), 42), original)
+
+    def test_optional_source_perspective_cross_check(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "scores.parquet"
+            rows = []
+            for move in chess.Board().legal_moves:
+                board = chess.Board()
+                board.push(move)
+                rows.append(dict(fen=board.fen(), depth=20, cp=-300, mate=None))
+            pq.write_table(pa.Table.from_pylist(rows), path)
+            with patch("chess.engine.SimpleEngine.popen_uci") as launch:
+                engine = launch.return_value.__enter__.return_value
+                engine.analyse.return_value = {"score": chess.engine.PovScore(
+                    chess.engine.Cp(325), chess.WHITE,
+                )}
+                result = verify_perspective([path], "side-to-move", path, 4, 15, 42)
+                self.assertEqual(result["sign_agreements"], 12)
+                with self.assertRaisesRegex(ValueError, "0/12 reference signs agreed"):
+                    verify_perspective([path], "white", path, 4, 15, 42)
 
     def test_formats_filters_identical_subsets_and_worker_limits(self):
         with TemporaryDirectory() as temp:

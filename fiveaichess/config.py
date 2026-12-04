@@ -108,7 +108,7 @@ class TrainingConfig:
             bounds(key, getattr(self, key), 1)
         if self.test_samples is not None:
             bounds("test_samples", self.test_samples, 1)
-        for key in ("workers", "early_stopping_patience", "seed"):
+        for key in ("workers", "early_stopping_patience"):
             bounds(key, getattr(self, key), 0)
         bounds("seed", self.seed, 0, 2**63 - 2)
         if self.device == "cpu" and (self.precision != "fp32" or self.pin_memory or self.non_blocking):
@@ -164,9 +164,13 @@ def typed_value(key, value, annotation):
     elif annotation is Path:
         if isinstance(value, Path) or (isinstance(value, str) and value.strip()):
             return Path(value)
-    elif annotation is float:
-        if type(value) in (float, int) and isfinite(value):
-            return float(value)
+    elif annotation is float and type(value) in (float, int):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = float("inf")
+        if isfinite(number):
+            return number
     elif type(value) is annotation:
         return value
     raise ValueError(f"Invalid value for {key}: {value!r} (expected {annotation})")
@@ -178,13 +182,14 @@ def load_config(config_type, path: Path | None = None, overrides: dict | None = 
         with path.open("rb") as file:
             values = tomllib.load(file)
     annotations = {field.name: field.type for field in fields(config_type)}
+    validated = {}
     # Validate file keys and types even when a CLI flag overrides them.
     for source in (values, overrides or {}):
         if unknown := source.keys() - annotations.keys():
             raise ValueError(f"Unknown configuration keys: {', '.join(sorted(unknown))}")
         for key, value in source.items():
-            values[key] = typed_value(key, value, annotations[key])
-    return config_type(**values)
+            validated[key] = typed_value(key, value, annotations[key])
+    return config_type(**validated)
 
 
 def config_dict(config) -> dict:
