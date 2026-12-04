@@ -15,7 +15,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 FORMATS = ("fen", "bitboard-bin", "bitboard-parquet", "packed")
 PERSPECTIVES = ("white", "side-to-move")
-INFERENCE_BACKENDS = ("torch", "numpy", "sparse", "incremental")
+INFERENCE_BACKENDS = ("torch", "numpy", "sparse", "incremental", "native-scalar", "native")
 COMPRESSIONS = ("zstd", "snappy", "gzip", "none")
 
 
@@ -128,6 +128,7 @@ class InferenceConfig:
     cpu_threads: int = 1
     encoder: str = "piece-map"
     backend: str = "torch"
+    native_library: Path | None = None
     time_budget_seconds: float = 5.0
     adaptive_stopping: bool = True
     soft_time_fraction: float = 0.5
@@ -141,6 +142,8 @@ class InferenceConfig:
         choice("device", self.device, ("cpu",))
         choice("encoder", self.encoder, ("piece-map", "bitboards"))
         choice("backend", self.backend, INFERENCE_BACKENDS)
+        if self.evaluator == "neural" and self.backend.startswith("native") and self.native_library is None:
+            raise ValueError("native_library is required for a native backend")
         bounds("cpu_threads", self.cpu_threads, 1)
         if not isfinite(self.time_budget_seconds) or self.time_budget_seconds <= 0:
             raise ValueError("time_budget_seconds must be finite and positive")

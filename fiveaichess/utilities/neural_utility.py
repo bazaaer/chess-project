@@ -14,12 +14,18 @@ class NeuralUtility(Utility):
 
     MAX_SCORE_CP = 20_000
 
-    def __init__(self, checkpoint: Path, encoder: str = "piece-map", backend: str = "torch") -> None:
+    def __init__(self, checkpoint: Path, encoder: str = "piece-map", backend: str = "torch", native_library: Path | None = None) -> None:
         self.encode = {"piece-map": encode_board, "bitboards": encode_board_bitboards}[encoder]
         self.model, self.target_scale_cp = load_model(checkpoint)
         self.backend = backend
         self.cpu = None
-        if backend != "torch":
+        if backend.startswith("native"):
+            from fiveaichess.neural.native_inference import NativeInference
+
+            if native_library is None:
+                raise ValueError("A native library path is required")
+            self.cpu = NativeInference(self.model, native_library, use_avx2=backend == "native")
+        elif backend != "torch":
             from fiveaichess.neural.cpu_inference import NumpyInference
 
             self.cpu = NumpyInference(self.model, sparse=backend in ("sparse", "incremental"))
