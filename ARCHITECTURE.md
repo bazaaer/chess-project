@@ -176,3 +176,45 @@ settings. Treat synthetic fixtures as functional checks for these tools.
 Future experiments after the baseline measurements include INT8 quantization,
 incremental first-layer evaluation, CNNs, self-play, reinforcement learning,
 neural search control and neural move ordering.
+
+## Single-position CPU backends
+
+All inference backends load the same checkpoint and use its configured score
+scale. The material evaluator remains the engine default. When selecting a
+neural evaluator, the default backend is PyTorch.
+
+| Backend | Implementation |
+| --- | --- |
+| `torch` | Reference PyTorch inference. `encoder` selects `piece-map` or `bitboards`. |
+| `numpy` | Dense FP32 with reusable feature and activation buffers and single-vector contractions. |
+| `sparse` | Select active binary features and sum their first-layer columns. The later layers use the NumPy FP32 path. |
+| `incremental` | Keep a first-layer accumulator inside each search. Standalone evaluation uses sparse recomputation. |
+| `native-scalar` | Optional C++ sparse first layer and scalar FP32 dot products. |
+| `native` | Same native input as `native-scalar`, with runtime AVX2 dispatch in the dense tail. |
+| `native-bitboards` | Pass the live bitboards to C++ and let it enumerate active features. The tail uses AVX2 when supported. |
+| `int8`, `int16` | Separate experiments using symmetric layer weight quantization and dynamic activation scaling. Dot products accumulate into INT32 or INT64 respectively. |
+
+Sparse and incremental paths use feature indices and first-layer columns
+directly. On each search edge the incremental evaluator diffs the twelve
+piece planes, castling rights, side to move and legal en passant metadata.
+It adds and subtracts the affected columns. Pop restores the exact parent
+accumulator from the stack. The existing minimax unwind path pairs each push
+with a pop, including after hard time and node limits. Each search starts
+from a fresh root accumulator. Reused buffers are scoped to a single
+sequential evaluator.
+
+The optional C++ shared library requires a compiler only when selected.
+The build uses a generic CPU target. The optional AVX2 kernel is dispatched
+only after a runtime CPU check, including on an AMD Ryzen 5 PRO 4650G.
+NumPy and PyTorch remain available without a shared library. INT8 and INT16
+use the original trained checkpoint and stay opt-in.
+
+`scripts.benchmark_inference` compares one checkpoint across every enabled
+backend. It reports per-call latency distributions, encoding, forward,
+numerical deviation, CPU and RSS samples, and search throughput. The
+incremental results separate cached leaf evaluation from update/restore
+and the combined cycle. For `native-bitboards`, Python mask extraction is
+counted as encoding and native feature enumeration is included in the
+forward call. Search matches pair each backend with the reference at equal
+depth and at equal time, with colors swapped. A small or unfinished match
+set provides a functional check and a limited sample of playing strength.

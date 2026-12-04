@@ -2,6 +2,7 @@ evaluator = "material"
 device = "cpu"
 cpu_threads = 1
 encoder = "piece-map"
+backend = "torch" # encoder selects the PyTorch feature encoder.
 time_budget_seconds = 5.0
 adaptive_stopping = true
 soft_time_fraction = 0.5

@@ -1,0 +1,6 @@
+evaluator = "neural"
+checkpoint = "data/hf-pilot/benchmark/packed/model.pt"
+device = "cpu"
+cpu_threads = 1
+backend = "native-bitboards"
+native_library = "data/inference/libcapri.so"

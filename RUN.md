@@ -311,3 +311,43 @@ pair. Use `--openings` with a text file containing one FEN per line to select
 another opening suite. The output separates finished outcomes from games that
 reach the ply cap. Run the tests with the training extra installed. CUDA
 checks skip automatically when CUDA is unavailable.
+
+## 8. Select and benchmark a CPU inference backend
+
+The `backend` setting and `--backend` work with existing checkpoints.
+For a portable sparse evaluator:
+
+```bash
+MODEL=data/hf-pilot/benchmark/packed/model.pt
+python -u -m fiveaichess.engines.capri_engine \
+    --evaluator neural --checkpoint "$MODEL" --backend sparse
+```
+
+Build the optional native library on Linux with GCC or Clang:
+
+```bash
+mkdir -p data/inference
+c++ -std=c++17 -O3 -fPIC -shared native/capri_inference.cpp -o data/inference/libcapri.so
+python -u -m fiveaichess.engines.capri_engine \
+    --config configs/experiments/native-cpu-inference.toml --checkpoint "$MODEL"
+```
+
+`native-scalar` forces the scalar tail. `native` and `native-bitboards` use
+AVX2 where available and otherwise use the scalar tail. The
+`int8` and `int16` settings are experimental.
+
+```bash
+python -m scripts.benchmark_inference "$MODEL" data/inference/comparison \
+    --native-library data/inference/libcapri.so --calls 10000 \
+    --depth 2 --movetime-ms 10 --max-plies 80
+
+CAPRI_TEST_NATIVE_LIBRARY="$PWD/data/inference/libcapri.so" \
+    OMP_NUM_THREADS=2 python -m unittest discover -s tests -v
+```
+
+Omit `--native-library` to benchmark only portable backends. Run the
+benchmark with the training extra installed to collect process RSS.
+The report and effective TOMLs record the checkpoint, settings and
+openings. Use a fresh output directory for each run. Trials with larger
+network widths or different CPU models require their own latency
+measurements.
