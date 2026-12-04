@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 dependencies = ["python-chess", "tomli; python_version < '3.11'"]
 
 [project.optional-dependencies]
-neural = ["torch>=2.4"]
+neural = ["torch>=2.4", "numpy"]
 training = ["torch>=2.4", "numpy", "pyarrow", "psutil", "nvidia-ml-py"]
 
 [build-system]

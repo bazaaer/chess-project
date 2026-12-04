@@ -14,13 +14,30 @@ class NeuralUtility(Utility):
 
     MAX_SCORE_CP = 20_000
 
-    def __init__(self, checkpoint: Path, encoder: str = "piece-map") -> None:
+    def __init__(self, checkpoint: Path, encoder: str = "piece-map", backend: str = "torch") -> None:
         self.encode = {"piece-map": encode_board, "bitboards": encode_board_bitboards}[encoder]
         self.model, self.target_scale_cp = load_model(checkpoint)
+        self.backend = backend
+        self.cpu = None
+        if backend != "torch":
+            from fiveaichess.neural.cpu_inference import NumpyInference
+
+            self.cpu = NumpyInference(self.model, sparse=backend == "sparse")
+
+    def board_value(self, board: chess.Board) -> int:
+        return self.to_score(self.predict(board))
+
+    def predict(self, board: chess.Board) -> float:
+        if self.cpu is not None:
+            return self.cpu.forward(self.cpu.prepare(board))
+        return self.predict_torch(board)
 
     @torch.inference_mode()
-    def board_value(self, board: chess.Board) -> int:
-        score = self.model(self.encode(board)).item() * self.target_scale_cp
+    def predict_torch(self, board: chess.Board) -> float:
+        return self.model(self.encode(board)).item()
+
+    def to_score(self, prediction: float) -> int:
+        score = prediction * self.target_scale_cp
         if isnan(score):
             return 0
         return round(max(-self.MAX_SCORE_CP, min(self.MAX_SCORE_CP, score)))

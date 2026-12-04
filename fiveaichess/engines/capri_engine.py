@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from fiveaichess.agents.capri import capri
-from fiveaichess.config import InferenceConfig, load_config
+from fiveaichess.config import INFERENCE_BACKENDS, InferenceConfig, load_config
 from fiveaichess.engines.uci_engine import UCIEngine
 from fiveaichess.utilities.material_utility import MaterialUtility
 
@@ -22,7 +22,7 @@ def make_agent(config: InferenceConfig, telemetry=None) -> capri:
         from fiveaichess.utilities.neural_utility import NeuralUtility
 
         torch.set_num_threads(config.cpu_threads)
-        utility = NeuralUtility(checkpoint, config.encoder)
+        utility = NeuralUtility(checkpoint, config.encoder, config.backend)
     else:
         utility = MaterialUtility()
 
@@ -46,6 +46,7 @@ def main() -> None:
     checkpoint_args.add_argument("--no-checkpoint", dest="checkpoint", action="store_const", const=None)
     parser.add_argument("--device", choices=("cpu",))
     parser.add_argument("--cpu-threads", type=int)
+    parser.add_argument("--backend", choices=INFERENCE_BACKENDS)
     parser.add_argument("--encoder", choices=("piece-map", "bitboards"))
     parser.add_argument("--time-budget-seconds", type=float)
     parser.add_argument("--adaptive-stopping", action=argparse.BooleanOptionalAction)

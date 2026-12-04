@@ -15,6 +15,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 FORMATS = ("fen", "bitboard-bin", "bitboard-parquet", "packed")
 PERSPECTIVES = ("white", "side-to-move")
+INFERENCE_BACKENDS = ("torch", "numpy", "sparse")
 COMPRESSIONS = ("zstd", "snappy", "gzip", "none")
 
 
@@ -126,6 +127,7 @@ class InferenceConfig:
     device: str = "cpu"
     cpu_threads: int = 1
     encoder: str = "piece-map"
+    backend: str = "torch"
     time_budget_seconds: float = 5.0
     adaptive_stopping: bool = True
     soft_time_fraction: float = 0.5
@@ -138,6 +140,7 @@ class InferenceConfig:
         choice("evaluator", self.evaluator, ("material", "neural"))
         choice("device", self.device, ("cpu",))
         choice("encoder", self.encoder, ("piece-map", "bitboards"))
+        choice("backend", self.backend, INFERENCE_BACKENDS)
         bounds("cpu_threads", self.cpu_threads, 1)
         if not isfinite(self.time_budget_seconds) or self.time_budget_seconds <= 0:
             raise ValueError("time_budget_seconds must be finite and positive")
