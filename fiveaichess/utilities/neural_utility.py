@@ -25,6 +25,10 @@ class NeuralUtility(Utility):
             if native_library is None:
                 raise ValueError("A native library path is required")
             self.cpu = NativeInference(self.model, native_library, use_avx2=backend == "native")
+        elif backend in ("int8", "int16"):
+            from fiveaichess.neural.quantized_inference import QuantizedInference
+
+            self.cpu = QuantizedInference(self.model, bits=int(backend[3:]))
         elif backend != "torch":
             from fiveaichess.neural.cpu_inference import NumpyInference
 
