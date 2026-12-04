@@ -7,11 +7,12 @@ requires-python = ">=3.10"
 dependencies = ["python-chess"]
 
 [project.optional-dependencies]
-neural = ["torch"]
+neural = ["torch>=2.4"]
+training = ["torch>=2.4", "numpy", "pyarrow", "psutil"]
 
 [build-system]
 requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["fiveaichess"]
+[tool.setuptools.packages.find]
+include = ["fiveaichess*"]

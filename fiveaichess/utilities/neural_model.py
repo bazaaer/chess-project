@@ -1,50 +1,49 @@
-"""Capri's board-only neural evaluation model."""
+"""Capri's board-only MLP and checkpoint contract."""
 
-import chess
+from pathlib import Path
+
 import torch
-from torch import Tensor, nn
+from torch import nn
+
+from fiveaichess.neural.encoding import ENCODING_VERSION, INPUT_WIDTH, encode_board
 
 
-MODEL_WIDTHS = (781, 128, 32, 1)
+MODEL_WIDTHS = (INPUT_WIDTH, 128, 32, 1)
+CHECKPOINT_VERSION = 1
+CP_PER_PAWN = 100
+SCORE_PERSPECTIVE = "white"
 
 
-def encode_board(board: chess.Board) -> Tensor:
-    """Encode a board as a flat vector of 781 binary features.
-
-    Piece planes are ordered by color (White first), then pawn through
-    king. Each plane lists squares from a1 through h8. The remaining
-    features encode White to move, castling rights (KQkq), and the
-    legal en passant file (a through h).
-    """
-    features = [0.0] * MODEL_WIDTHS[0]
-    for square, piece in board.piece_map().items():
-        color_offset = 0 if piece.color == chess.WHITE else 6
-        plane = color_offset + piece.piece_type - 1
-        features[plane * 64 + square] = 1.0
-
-    features[768:773] = [
-        board.turn == chess.WHITE,
-        board.has_kingside_castling_rights(chess.WHITE),
-        board.has_queenside_castling_rights(chess.WHITE),
-        board.has_kingside_castling_rights(chess.BLACK),
-        board.has_queenside_castling_rights(chess.BLACK),
-    ]
-    if board.ep_square is not None and board.has_legal_en_passant():
-        features[773 + chess.square_file(board.ep_square)] = 1.0
-
-    return torch.tensor(features, dtype=torch.float32)
+def build_model(hidden_widths: tuple[int, ...] = MODEL_WIDTHS[1:-1]) -> nn.Module:
+    """Create an MLP with ReLU hidden layers and a linear pawn-unit output."""
+    if not hidden_widths or any(type(width) is not int or width < 1 for width in hidden_widths):
+        raise ValueError("Provide at least one positive integer hidden-layer width")
+    widths = (INPUT_WIDTH, *hidden_widths, 1)
+    layers = []
+    for index, (inputs, outputs) in enumerate(zip(widths, widths[1:])):
+        layers.append(nn.Linear(inputs, outputs))
+        if index + 1 < len(widths) - 1:
+            layers.append(nn.ReLU())
+    return nn.Sequential(*layers)
 
 
-def build_model() -> nn.Module:
-    """Create the MLP with ReLU in both hidden layers.
-
-    The final layer is linear and predicts a White-relative score in pawn units.
-    """
-    inputs, first_hidden, second_hidden, outputs = MODEL_WIDTHS
-    return nn.Sequential(
-        nn.Linear(inputs, first_hidden),
-        nn.ReLU(),
-        nn.Linear(first_hidden, second_hidden),
-        nn.ReLU(),
-        nn.Linear(second_hidden, outputs),
-    )
+def load_model(checkpoint: Path) -> nn.Module:
+    """Load a versioned checkpoint or the original baseline state dict on CPU."""
+    payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    if "checkpoint_version" in payload:
+        expected = {
+            "checkpoint_version": CHECKPOINT_VERSION,
+            "encoding_version": ENCODING_VERSION,
+            "score_perspective": SCORE_PERSPECTIVE,
+            "cp_per_pawn": CP_PER_PAWN,
+        }
+        for field, value in expected.items():
+            if payload.get(field) != value:
+                raise ValueError(f"Unsupported checkpoint {field}: {payload.get(field)!r}")
+        model = build_model(tuple(payload["hidden_widths"]))
+        state = payload["state_dict"]
+    else:
+        model = build_model()
+        state = payload
+    model.load_state_dict(state)
+    return model.eval()
