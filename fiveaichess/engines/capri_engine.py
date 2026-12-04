@@ -55,6 +55,8 @@ def main() -> None:
     parser.add_argument("--soft-time-fraction", type=float)
     parser.add_argument("--stable-transitions", type=int)
     parser.add_argument("--stable-score-change-cp", type=int)
+    parser.add_argument("--quiescence", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--quiescence-depth", type=int)
     parser.add_argument("--transposition-table", action=argparse.BooleanOptionalAction)
     parser.add_argument("--tt-move-ordering", action=argparse.BooleanOptionalAction)
     parser.add_argument("--tt-entries", type=int)

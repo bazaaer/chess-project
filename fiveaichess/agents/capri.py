@@ -92,11 +92,12 @@ class capri(Agent):
         keys = PositionKeys(board) if config.transposition_table or config.tt_move_ordering else None
         table = TranspositionTable(config.tt_entries) if keys is not None else None
         tt_hits = 0
+        qnodes = 0
 
         def minimax(
             depth: int, alpha: float, beta: float, ply: int
         ) -> tuple[float, chess.Move | None]:
-            nonlocal nodes, tt_hits
+            nonlocal nodes, tt_hits, qnodes
             if monotonic() >= deadline:
                 raise SearchLimitReached("time_limit")
             if nodes >= node_limit:
@@ -115,18 +116,35 @@ class capri(Agent):
                 or board.is_fivefold_repetition()
             ):
                 return 0, None
-            if depth == 0:
-                return evaluate(board), None
-
+            maximizing = board.turn == chess.WHITE
+            quiescing = depth <= 0
+            best_score = -inf if maximizing else inf
+            entry = None
             original_alpha, original_beta = alpha, beta
-            entry = table.get(keys.key) if table is not None else None
-            if (config.transposition_table and entry is not None and entry.depth >= depth
-                    and entry.context == keys.context and entry.halfmove == board.halfmove_clock):
-                value = search_score(entry.score, ply)
-                if (entry.bound == "exact" or (entry.bound == "lower" and value >= beta)
-                        or (entry.bound == "upper" and value <= alpha)):
-                    tt_hits += 1
-                    return value, entry.move
+            if quiescing:
+                if not config.quiescence:
+                    return evaluate(board), None
+                qnodes += 1
+                if not board.is_check():
+                    best_score = evaluate(board)
+                    if depth <= -config.quiescence_depth:
+                        return best_score, None
+                    if maximizing:
+                        alpha = max(alpha, best_score)
+                    else:
+                        beta = min(beta, best_score)
+                    if alpha >= beta:
+                        return best_score, None
+                    moves = (move for move in moves if move.promotion or board.is_capture(move))
+            else:
+                entry = table.get(keys.key) if table is not None else None
+                if (config.transposition_table and entry is not None and entry.depth >= depth
+                        and entry.context == keys.context and entry.halfmove == board.halfmove_clock):
+                    value = search_score(entry.score, ply)
+                    if (entry.bound == "exact" or (entry.bound == "lower" and value >= beta)
+                            or (entry.bound == "upper" and value <= alpha)):
+                        tt_hits += 1
+                        return value, entry.move
 
             # Try the last completed iteration's best root move first.
             ordered_moves = sorted(
@@ -138,8 +156,6 @@ class capri(Agent):
                 ),
                 reverse=True,
             )
-            maximizing = board.turn == chess.WHITE
-            best_score = -inf if maximizing else inf
             selected_move = None
             for move in ordered_moves:
                 push(move)
@@ -164,7 +180,7 @@ class capri(Agent):
                     beta = min(beta, best_score)
                 if alpha >= beta:
                     break
-            if table is not None:
+            if table is not None and not quiescing:
                 bound = ("upper" if best_score <= original_alpha
                          else "lower" if best_score >= original_beta else "exact")
                 table.store(Entry(keys.key, keys.context, board.halfmove_clock, depth,
@@ -210,7 +226,7 @@ class capri(Agent):
                 events.append({
                     "event": "iteration", "depth": depth, "best_move": best_move.uci(),
                     "score_cp_white": score, "score_change_cp": score_change,
-                    "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits,
+                    "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits, "qnodes": qnodes,
                     "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
                     "reason": None,
                 })
@@ -227,7 +243,7 @@ class capri(Agent):
             events.append({
                 "event": "stop", "depth": completed_depth, "best_move": best_move.uci(),
                 "score_cp_white": previous_score, "score_change_cp": score_change,
-                "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits,
+                "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits, "qnodes": qnodes,
                 "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
                 "reason": reason,
             })
