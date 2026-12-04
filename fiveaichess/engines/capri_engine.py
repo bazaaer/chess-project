@@ -30,6 +30,7 @@ def make_agent(config: InferenceConfig, telemetry=None) -> capri:
         utility, config.time_budget_seconds, adaptive_stopping=config.adaptive_stopping,
         soft_time_fraction=config.soft_time_fraction, stable_transitions=config.stable_transitions,
         stable_score_change_cp=config.stable_score_change_cp, telemetry=telemetry,
+        search_config=config,
     )
     if config.evaluator == "neural":
         agent.name = f"Capri Neural ({config.checkpoint_path.stem})"
@@ -54,6 +55,9 @@ def main() -> None:
     parser.add_argument("--soft-time-fraction", type=float)
     parser.add_argument("--stable-transitions", type=int)
     parser.add_argument("--stable-score-change-cp", type=int)
+    parser.add_argument("--transposition-table", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--tt-move-ordering", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--tt-entries", type=int)
     parser.add_argument("--search-debug", action=argparse.BooleanOptionalAction,
                         help="Log completed depths to stderr")
     telemetry_args = parser.add_mutually_exclusive_group()
