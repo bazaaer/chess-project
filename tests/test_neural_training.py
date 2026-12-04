@@ -41,9 +41,12 @@ class TrainingTests(unittest.TestCase):
                 'split_percentages = [80, 10, 10]\nshard_rows = 29\nworkers = 1\n',
                 encoding="utf-8",
             )
-            subprocess.run([sys.executable, "-m", "scripts.preprocess_dataset", "--config",
-                            str(prep_toml), "--format", "bitboard-parquet"],
-                           check=True, capture_output=True, text=True, timeout=60)
+            preprocessing = subprocess.run(
+                [sys.executable, "-m", "scripts.preprocess_dataset", "--config",
+                 str(prep_toml), "--format", "bitboard-parquet"],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(preprocessing.returncode, 0, preprocessing.stderr)
             train_toml = root / "training.toml"
             train_toml.write_text(
                 f'data_dir = "{(root / "dataset").as_posix()}"\nhidden_widths = [16, 8, 4]\n'
@@ -53,9 +56,10 @@ class TrainingTests(unittest.TestCase):
             )
             result = subprocess.run(
                 [sys.executable, "-m", "scripts.train_neural_model", "--config", str(train_toml),
-                 "--epochs", "1", "--loss", "mse", "--no-clip"], check=True,
+                 "--epochs", "1", "--loss", "mse", "--no-clip"],
                 capture_output=True, text=True, timeout=60,
             )
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('"train_positions": 80', result.stdout)
             self.assertIn('"format": "bitboard-parquet"', result.stdout)
             path = root / "dataset" / "capri_mlp.pt"

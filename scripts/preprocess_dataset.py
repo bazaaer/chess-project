@@ -41,11 +41,13 @@ def run_preprocessing(config: PreprocessingConfig) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("source", type=Path, nargs="?", help="Local Parquet file or directory of parts")
-    parser.add_argument("output", type=Path, nargs="?", help="New directory for shards and manifest")
+    parser.add_argument("source", type=Path, nargs="?", default=None,
+                        help="Local Parquet file or directory of parts")
+    parser.add_argument("output", type=Path, nargs="?", default=None,
+                        help="New directory for shards and manifest")
     parser.add_argument("--format", choices=FORMATS)
     add_source_options(parser)
-    overrides = vars(parser.parse_args())
+    overrides = {key: value for key, value in vars(parser.parse_args()).items() if value is not None}
     try:
         config = load_config(PreprocessingConfig, overrides.pop("config", None), overrides)
         manifest = run_preprocessing(config)

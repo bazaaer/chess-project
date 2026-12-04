@@ -43,12 +43,13 @@ class Measurements:
             rss = 0
             for proc in (self.process, *self.process.children(recursive=True)):
                 try:
-                    key = (proc.pid, proc.create_time())
-                    times = proc.cpu_times()
-                    cpu = times.user + times.system
                     rss += proc.memory_info().rss
-                    self.cpu_initial.setdefault(key, cpu if initial else 0)
-                    self.cpu_last[key] = cpu
+                    if proc.pid != self.process.pid:
+                        key = (proc.pid, proc.create_time())
+                        times = proc.cpu_times()
+                        cpu = times.user + times.system
+                        self.cpu_initial.setdefault(key, cpu if initial else 0)
+                        self.cpu_last[key] = cpu
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
             self.peak_rss = max(self.peak_rss or 0, rss)
@@ -82,8 +83,7 @@ class Measurements:
             self.stop.set()
             self.thread.join()
         self.sample()
-        if self.cpu_last:
-            cpu = sum(value - self.cpu_initial[key] for key, value in self.cpu_last.items())
+        cpu += sum(value - self.cpu_initial[key] for key, value in self.cpu_last.items())
         self.report = {
             "seconds": duration,
             "cpu_percent_one_core": 100 * cpu / duration if duration else None,
