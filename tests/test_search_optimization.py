@@ -71,6 +71,14 @@ class SearchOptimizationTests(unittest.TestCase):
         self.assertEqual(search_score(stored_score(99_995, 4), 2), 99_997)
         self.assertEqual(search_score(stored_score(-99_995, 4), 2), -99_997)
 
+    def test_transposition_reuse_preserves_score_and_reduces_nodes(self):
+        board = chess.Board()
+        _, baseline = search(board, InferenceConfig(), depth=4)
+        _, cached = search(board, InferenceConfig(transposition_table=True), depth=4)
+        self.assertEqual(cached["score_cp_white"], baseline["score_cp_white"])
+        self.assertGreater(cached["tt_hits"], 0)
+        self.assertLess(cached["nodes"], baseline["nodes"])
+
     def test_tactical_recapture_changes_horizon_move(self):
         board = chess.Board("4k3/8/8/3p4/4p3/8/4Q3/4K3 w - - 0 1")
         baseline, _ = search(board, InferenceConfig(), depth=1)

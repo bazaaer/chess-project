@@ -195,6 +195,8 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
         if state.get("version") != 1 or state.get("identity") != identity:
             raise ValueError(f"Training options or dataset differ from {progress}")
         epochs = state["epochs"]
+        if effective.epochs < len(epochs):
+            raise ValueError("The epoch limit is below the number of completed epochs")
         if len(epochs) > effective.epochs:
             raise ValueError("Requested epoch count precedes saved progress")
         model.load_state_dict(state["model"])

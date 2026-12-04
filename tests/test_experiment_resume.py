@@ -55,3 +55,31 @@ class ExperimentTests(unittest.TestCase):
                 games = result["matches"][mode][0]["games"]
                 self.assertEqual([(g["white"], g["black"]) for g in games],
                                  [("material", "second"), ("second", "material")])
+
+    def test_runner_manages_multiple_checkpoint_jobs(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = "fen,score_cp_white\n" + chess.STARTING_FEN + ",120\n"
+            for filename in ("train.csv", "validation.csv"):
+                (root / filename).write_text(data, encoding="utf-8")
+            for name in ("first", "second"):
+                (root / f"{name}.toml").write_text(
+                    f"data_dir = '{root.as_posix()}'\nepochs = 1\n",
+                    encoding="utf-8",
+                )
+            plan = root / "plan.toml"
+            plan.write_text(
+                "calls = 1\n" + "".join(
+                    f"[[training]]\nname = '{name}'\nconfig = '{(root / (name + '.toml')).as_posix()}'\n"
+                    for name in ("first", "second")
+                ), encoding="utf-8",
+            )
+            output = root / "run"
+            initial = run(plan, output)
+            resumed = run(plan, output)
+            self.assertEqual(set(resumed["training"]), {"first", "second"})
+            for name, report in resumed["training"].items():
+                checkpoint = Path(report["checkpoint"])
+                self.assertTrue(checkpoint.is_file())
+                self.assertTrue(progress_path(checkpoint).is_file())
+                self.assertEqual(initial["training"][name]["epochs"], report["epochs"])

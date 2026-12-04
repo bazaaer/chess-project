@@ -117,6 +117,16 @@ def run(plan, output):
         if "training" in entry and (entry["training"] not in training or "checkpoint" in entry):
             raise ValueError(f"Invalid training reference for engine {name}")
 
+    checkpoints = {name: output / "training" / name / "model.pt" for name in configs}
+    variants = {"material": InferenceConfig()}
+    for name, entry in engines.items():
+        checkpoint = checkpoints.get(entry.get("training"))
+        if "checkpoint" in entry:
+            checkpoint = Path(entry["checkpoint"])
+        overrides = {"checkpoint": checkpoint, "evaluator": "neural"} if checkpoint is not None else {}
+        config = load_config(InferenceConfig, Path(entry["config"]) if "config" in entry else None, overrides)
+        variants[name] = replace(config, telemetry=None, search_debug=False)
+
     output.mkdir(parents=True, exist_ok=True)
     snapshot = output / "experiment.toml"
     if snapshot.exists() and snapshot.read_bytes() != plan.read_bytes():
@@ -127,25 +137,14 @@ def run(plan, output):
               "openings": [{"fen": board.root().fen(), "moves": [m.uci() for m in board.move_stack]}
                            for board in openings],
               "training": {}, "inference": {}, "search": {}, "matches": {}, "engines": {}}
-    checkpoints = {}
     for name, config in configs.items():
-        checkpoint = output / "training" / name / "model.pt"
+        checkpoint = checkpoints[name]
         config = replace(config, output=checkpoint)
         report["training"][name] = train(config, resume=progress_path(checkpoint).is_file(),
                                          keep_progress=True)
-        checkpoints[name] = checkpoint
 
     config_dir = output / "engines"
     config_dir.mkdir(exist_ok=True)
-    variants = {"material": InferenceConfig()}
-    for name, entry in engines.items():
-        checkpoint = checkpoints.get(entry.get("training"))
-        if "checkpoint" in entry:
-            checkpoint = Path(entry["checkpoint"])
-        overrides = {"checkpoint": checkpoint, "evaluator": "neural"} if checkpoint is not None else {}
-        config = load_config(InferenceConfig, Path(entry["config"]) if "config" in entry else None, overrides)
-        variants[name] = replace(config, telemetry=None, search_debug=False)
-
     boards, transitions = position_sample(settings["seed"])
     agents = {}
     for name, config in variants.items():
