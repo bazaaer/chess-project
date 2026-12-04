@@ -1,0 +1,22 @@
+data_dir = "data/capri_training" # Existing CSV baseline.
+hidden_widths = [128, 32]
+activation = "relu"
+device = "cpu"
+precision = "fp32"
+optimizer = "adam"
+learning_rate = 0.001
+loss = "huber"
+huber_delta = 1.0
+target_scale_cp = 100.0
+# Omitting clip_cp disables clipping.
+batch_size = 256
+epochs = 5
+train_samples = 10000
+validation_samples = 2000
+workers = 0
+threads = 2
+seed = 42
+decode_device = "device"
+pin_memory = false
+non_blocking = false
+early_stopping_patience = 0

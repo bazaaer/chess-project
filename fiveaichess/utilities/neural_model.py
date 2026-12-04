@@ -1,5 +1,6 @@
 """Capri's board-only MLP and checkpoint contract."""
 
+from math import isfinite
 from pathlib import Path
 
 import torch
@@ -27,7 +28,7 @@ def build_model(hidden_widths: tuple[int, ...] = MODEL_WIDTHS[1:-1]) -> nn.Modul
     return nn.Sequential(*layers)
 
 
-def load_model(checkpoint: Path) -> nn.Module:
+def load_model(checkpoint: Path) -> tuple[nn.Module, float]:
     """Load a versioned checkpoint or the original baseline state dict on CPU."""
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if "checkpoint_version" in payload:
@@ -35,15 +36,19 @@ def load_model(checkpoint: Path) -> nn.Module:
             "checkpoint_version": CHECKPOINT_VERSION,
             "encoding_version": ENCODING_VERSION,
             "score_perspective": SCORE_PERSPECTIVE,
-            "cp_per_pawn": CP_PER_PAWN,
+            "activation": "relu",
         }
         for field, value in expected.items():
             if payload.get(field) != value:
                 raise ValueError(f"Unsupported checkpoint {field}: {payload.get(field)!r}")
         model = build_model(tuple(payload["hidden_widths"]))
         state = payload["state_dict"]
+        scale = payload.get("target_scale_cp")
+        if type(scale) not in (int, float) or not isfinite(scale) or scale <= 0:
+            raise ValueError(f"Unsupported checkpoint target_scale_cp: {scale!r}")
     else:
         model = build_model()
         state = payload
+        scale = CP_PER_PAWN
     model.load_state_dict(state)
-    return model.eval()
+    return model.eval(), float(scale)

@@ -95,7 +95,7 @@ class DatasetTests(unittest.TestCase):
                         torch.testing.assert_close(scores, expected[split][1], rtol=0, atol=0)
                 if format_name == "packed":
                     batches = PositionBatches(output, manifest, "train", 47, 7, shuffle_seed=3)
-                    loader = DataLoader(batches, batch_size=None, num_workers=2)
+                    loader = DataLoader(batches, batch_size=None, num_workers=2, multiprocessing_context="spawn")
                     actual = torch.cat([cp for _, _, cp in loader]).flatten().sort().values
                     reference = expected["train"][1][:47].flatten().sort().values
                     torch.testing.assert_close(actual, reference, rtol=0, atol=0)

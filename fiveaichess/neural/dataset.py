@@ -1,10 +1,14 @@
 """Bounded preprocessing of local Lichess Parquet and compact batch loading."""
 
 from collections import Counter
-from contextlib import closing
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing, nullcontext
+from functools import partial
+from itertools import islice
 import hashlib
 import json
 from math import isfinite
+import multiprocessing
 from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
@@ -17,6 +21,7 @@ import pyarrow.parquet as pq
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
+from fiveaichess.config import FORMATS, PERSPECTIVES, PreprocessingConfig
 from fiveaichess.neural.encoding import (
     ENCODING_VERSION,
     board_bitboards,
@@ -26,9 +31,7 @@ from fiveaichess.neural.encoding import (
 )
 
 
-FORMATS = ("fen", "bitboard-bin", "bitboard-parquet", "packed")
 SPLITS = ("train", "validation", "test")
-PERSPECTIVES = ("white", "side-to-move")
 SCHEMA_VERSION = 1
 SOURCE_URL = "https://huggingface.co/datasets/mateuszgrzyb/lichess-stockfish-normalized"
 ATTRIBUTION = "Mateusz Grzyb, Lichess Stockfish Normalized (CC BY 4.0), based on Lichess evaluations"
@@ -51,10 +54,11 @@ class Position(NamedTuple):
     board: chess.Board
 
 
-def split_for(piece_placement: str, seed: int) -> str:
+def split_for(piece_placement: str, seed: int, percentages=(90, 5, 5)) -> str:
     digest = hashlib.blake2b(f"{seed}:{piece_placement}".encode("ascii"), digest_size=8).digest()
     bucket = int.from_bytes(digest, "little") % 100
-    return "train" if bucket < 90 else ("validation" if bucket < 95 else "test")
+    train, validation, _ = percentages
+    return "train" if bucket < train else ("validation" if bucket < train + validation else "test")
 
 
 def source_files(source: Path) -> list[Path]:
@@ -140,10 +144,33 @@ def verify_perspective(paths, perspective, stockfish, source_batch_size, min_dep
     return {"sign_agreements": sum(deltas), "references": len(deltas), "reference_depth": 15}
 
 
-def write_shard(path: Path, records: list[Position], format_name: str) -> None:
+def check_batch(rows, perspective, min_depth):
+    results = []
+    for row in rows:
+        rejected = Counter()
+        results.append((validate_position(row, perspective, min_depth, rejected), rejected))
+    return results
+
+
+def validate_rows(rows, perspective, min_depth, pool, workers, batch_size):
+    if pool is None:
+        for row in rows:
+            yield from check_batch([row], perspective, min_depth)
+        return
+    check = partial(check_batch, perspective=perspective, min_depth=min_depth)
+    while True:
+        work = [list(islice(rows, batch_size)) for _ in range(workers)]
+        work = [batch for batch in work if batch]
+        if not work:
+            break
+        for results in pool.map(check, work):
+            yield from results
+
+
+def write_shard(path: Path, records: list[Position], format_name: str, compression: str) -> None:
     if format_name == "fen":
         rows = [dict(fen=p.fen, depth=p.depth, cp=p.cp, mate=None) for p in records]
-        pq.write_table(pa.Table.from_pylist(rows, FEN_SCHEMA), path, compression="zstd",
+        pq.write_table(pa.Table.from_pylist(rows, FEN_SCHEMA), path, compression=compression,
                        row_group_size=len(records))
         return
 
@@ -160,7 +187,7 @@ def write_shard(path: Path, records: list[Position], format_name: str) -> None:
     if format_name == "bitboard-parquet":
         columns = [data["board"][:, i] for i in range(12)]
         columns.extend(data[name] for name in ("flags", "ep", "cp"))
-        pq.write_table(pa.Table.from_arrays(columns, schema=BITS_SCHEMA), path, compression="zstd",
+        pq.write_table(pa.Table.from_arrays(columns, schema=BITS_SCHEMA), path, compression=compression,
                        row_group_size=len(records), use_dictionary=False, use_byte_stream_split=True)
     else:
         data.tofile(path)
@@ -170,11 +197,14 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
                max_positions: int, min_depth: int = 0, seed: int = 42,
                source_batch_size: int = 4096, shard_rows: int = 16_384,
                max_output_bytes: int = 18_000_000_000, revision: str | None = None,
-               stockfish: Path | None = None) -> dict:
+               stockfish: Path | None = None, split_percentages=(90, 5, 5),
+               compression: str = "zstd", workers: int = 0) -> dict:
     if format_name not in FORMATS or perspective not in PERSPECTIVES:
         raise ValueError("Select a supported storage format and explicit source score perspective")
-    if min(max_positions, source_batch_size, shard_rows, max_output_bytes) < 1 or min_depth < 0:
-        raise ValueError("Expected positive batch, shard, sample and storage limits and nonnegative depth")
+    PreprocessingConfig(format=format_name, compression=compression, min_depth=min_depth,
+                        max_positions=max_positions, source_batch_size=source_batch_size,
+                        shard_rows=shard_rows, max_output_bytes=max_output_bytes,
+                        split_percentages=split_percentages, workers=workers)
     paths = source_files(source)
     if output.exists():
         raise FileExistsError(f"Output directory already exists: {output}")
@@ -191,7 +221,9 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
     digest = hashlib.sha256()
     output_bytes = 0
     output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".capri-", dir=output.parent) as temp:
+    pool_context = (ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+                    if workers else nullcontext())
+    with TemporaryDirectory(prefix=".capri-", dir=output.parent) as temp, pool_context as pool:
         staging = Path(temp) / "dataset"
         staging.mkdir()
 
@@ -203,7 +235,7 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
             extension = "bin" if format_name in RECORDS else "parquet"
             filename = f"{split}-{len(shards[split]):06d}.{extension}"
             path = staging / filename
-            write_shard(path, records, format_name)
+            write_shard(path, records, format_name, compression)
             size = path.stat().st_size
             output_bytes += size
             if output_bytes > max_output_bytes:
@@ -220,11 +252,12 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
             quota = (remaining + files_left - 1) // files_left
             retained = 0
             with closing(source_rows(path, source_batch_size, rng)) as rows:
-                for row in rows:
-                    position = validate_position(row, perspective, min_depth, rejected)
+                validated = validate_rows(rows, perspective, min_depth, pool, workers, source_batch_size)
+                for position, reasons in validated:
+                    rejected.update(reasons)
                     if position is None:
                         continue
-                    split = split_for(position.board.board_fen(), seed)
+                    split = split_for(position.board.board_fen(), seed, split_percentages)
                     buffers[split].append(position)
                     counts[split] += 1
                     total += 1
@@ -242,12 +275,14 @@ def preprocess(source: Path, output: Path, *, format_name: str, perspective: str
 
         manifest = {
             "schema_version": SCHEMA_VERSION, "encoding_version": ENCODING_VERSION,
-            "format": format_name, "rows": counts, "shards": shards, "content_sha256": digest.hexdigest(),
+            "format": format_name, "compression": compression if format_name not in RECORDS else None,
+            "rows": counts, "shards": shards, "content_sha256": digest.hexdigest(),
             "attribution": ATTRIBUTION, "source_url": SOURCE_URL, "source_revision": revision,
             "source_files": input_files, "source_score_perspective": perspective,
             "source_perspective_check": evidence, "score_perspective": "white",
             "seed": seed, "min_depth": min_depth, "max_positions": max_positions,
             "source_batch_size": source_batch_size, "shard_rows": shard_rows,
+            "split_percentages": list(split_percentages), "workers": workers,
             "rejected": dict(rejected),
         }
         manifest_text = json.dumps(manifest, indent=2) + "\n"
@@ -325,12 +360,21 @@ class PositionBatches(IterableDataset):
             self.rows += selected
         if not self.rows:
             raise ValueError(f"No {split} positions in {directory}")
-        if shuffle_seed is not None:
-            random.Random(shuffle_seed).shuffle(self.shards)
+        self.shuffle_seed = shuffle_seed
+        self.epoch = torch.zeros((), dtype=torch.int64).share_memory_() if shuffle_seed is not None else None
+
+    def set_epoch(self, epoch: int) -> None:
+        if self.epoch is not None:
+            self.epoch.fill_(epoch)
 
     def __iter__(self):
         worker = get_worker_info()
-        shards = self.shards if worker is None else self.shards[worker.id::worker.num_workers]
+        shards = self.shards
+        if self.epoch is not None:
+            shards = list(shards)
+            random.Random(self.shuffle_seed + self.epoch.item()).shuffle(shards)
+        if worker is not None:
+            shards = shards[worker.id::worker.num_workers]
         for shard, count in shards:
             yield from read_batches(self.directory, self.format, shard, count, self.batch_size)
 

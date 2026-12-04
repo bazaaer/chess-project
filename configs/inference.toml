@@ -1,0 +1,11 @@
+evaluator = "material"
+device = "cpu"
+cpu_threads = 1
+encoder = "piece-map"
+time_budget_seconds = 5.0
+adaptive_stopping = true
+soft_time_fraction = 0.5
+stable_transitions = 2
+stable_score_change_cp = 25
+search_debug = false
+# Set telemetry to a JSONL path to enable structured search records.

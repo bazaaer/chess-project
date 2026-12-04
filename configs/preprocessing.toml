@@ -1,0 +1,13 @@
+source = "data/lichess-stockfish-normalized"
+output = "data/capri_packed"
+format = "packed"
+compression = "zstd" # Applies to Parquet output.
+# Set score_perspective to "white" or "side-to-move" after verifying the source.
+max_positions = 100000
+min_depth = 15
+split_percentages = [90, 5, 5] # Train, validation, test.
+seed = 42
+workers = 0
+source_batch_size = 4096
+shard_rows = 16384
+max_output_bytes = 18000000000

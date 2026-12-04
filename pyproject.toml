@@ -4,11 +4,11 @@ version = "0.1.0"
 description = "5AI Chess Project"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["python-chess"]
+dependencies = ["python-chess", "tomli; python_version < '3.11'"]
 
 [project.optional-dependencies]
 neural = ["torch>=2.4"]
-training = ["torch>=2.4", "numpy", "pyarrow", "psutil"]
+training = ["torch>=2.4", "numpy", "pyarrow", "psutil", "nvidia-ml-py"]
 
 [build-system]
 requires = ["setuptools>=61", "wheel"]

@@ -1,0 +1,16 @@
+data_dir = "data/capri_packed"
+output = "data/capri_experiments/rtx3060-fp16.pt"
+hidden_widths = [128, 32]
+device = "cuda"
+precision = "fp16"
+loss = "huber"
+batch_size = 2048
+epochs = 5
+train_samples = 85000
+validation_samples = 5000
+threads = 2
+workers = 1
+seed = 42
+decode_device = "device"
+pin_memory = true
+non_blocking = true

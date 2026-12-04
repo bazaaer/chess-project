@@ -1,0 +1,13 @@
+data_dir = "data/capri_packed"
+output = "data/capri_experiments/mlp-256-128-64.pt"
+hidden_widths = [256, 128, 64]
+device = "cpu"
+precision = "fp32"
+loss = "huber"
+huber_delta = 1.0
+target_scale_cp = 100.0
+batch_size = 1024
+epochs = 5
+train_samples = 85000
+validation_samples = 5000
+seed = 42

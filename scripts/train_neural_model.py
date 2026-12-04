@@ -1,8 +1,10 @@
-"""Train Capri's board-only neural evaluator on the prepared CSV splits."""
+"""Train Capri from a prepared Parquet/binary manifest or the original CSV splits."""
 
 import argparse
-from copy import deepcopy
 import csv
+from dataclasses import replace
+import json
+from math import isfinite, sqrt
 from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
@@ -12,18 +14,16 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from fiveaichess.utilities.neural_model import MODEL_WIDTHS, build_model, encode_board
-
-
-def positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return number
+from fiveaichess.config import TrainingConfig, config_dict, load_config, save_config
+from fiveaichess.neural.encoding import ENCODING_VERSION, INPUT_WIDTH, decode_batch, encode_board
+from fiveaichess.neural.measure import Measurements
+from fiveaichess.utilities.neural_model import (
+    CHECKPOINT_VERSION, CP_PER_PAWN, SCORE_PERSPECTIVE, build_model, load_model,
+)
 
 
 def load_sample(path: Path, limit: int, seed: int) -> TensorDataset:
-    """Uniformly sample rows across the entire CSV using bounded memory."""
+    """Preserve uniform bounded reservoir sampling for the original PGN/CSV pipeline."""
     rng = random.Random(seed)
     sample = []
     with path.open(encoding="utf-8", newline="") as source:
@@ -34,82 +34,252 @@ def load_sample(path: Path, limit: int, seed: int) -> TensorDataset:
                 slot = rng.randrange(index + 1)
                 if slot < limit:
                     sample[slot] = (row["fen"], row["score_cp_white"])
-
     if not sample:
         raise ValueError(f"No training examples in {path}")
-
-    features = torch.empty((len(sample), MODEL_WIDTHS[0]), dtype=torch.float32)
+    features = torch.empty((len(sample), INPUT_WIDTH), dtype=torch.float32)
     targets = torch.empty((len(sample), 1), dtype=torch.float32)
     for index, (fen, score_cp) in enumerate(sample):
         features[index] = encode_board(chess.Board(fen))
-        targets[index, 0] = int(score_cp) / 100
+        targets[index, 0] = int(score_cp)
     return TensorDataset(features, targets)
 
 
-def train(args: argparse.Namespace) -> None:
-    torch.manual_seed(args.seed)
-    torch.set_num_threads(args.threads)
-    training = load_sample(args.data_dir / "train.csv", args.train_samples, args.seed)
-    validation = load_sample(
-        args.data_dir / "validation.csv", args.validation_samples, args.seed + 1
+def resolve_device(config: TrainingConfig) -> torch.device:
+    selected = config.device
+    if selected == "auto":
+        selected = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(selected)
+    if device.type == "cuda":
+        if not torch.cuda.is_available() or (
+            device.index is not None and device.index >= torch.cuda.device_count()
+        ):
+            raise ValueError(f"Requested device {device} is unavailable")
+        with torch.cuda.device(device):
+            if config.precision == "bf16" and not torch.cuda.is_bf16_supported():
+                raise ValueError(f"Device {device} does not support bf16")
+    elif config.precision != "fp32" or config.pin_memory or config.non_blocking:
+        raise ValueError("Mixed precision, pinned memory and asynchronous transfer require CUDA")
+    return device
+
+
+def make_loader(dataset, config, *, training=False, compact=True):
+    return DataLoader(
+        dataset, batch_size=None if compact else config.batch_size,
+        shuffle=training and not compact, num_workers=config.workers,
+        pin_memory=config.pin_memory, persistent_workers=training and config.workers > 0,
+        multiprocessing_context="spawn" if config.workers else None,
     )
-    print(f"CPU training on {len(training):,} positions, validating on {len(validation):,}.", flush=True)
 
-    train_batches = DataLoader(training, batch_size=args.batch_size, shuffle=True)
-    validation_batches = DataLoader(validation, batch_size=args.batch_size)
-    model = build_model()
-    loss_function = nn.HuberLoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-    best_mae = float("inf")
+
+def prepare_batch(batch, format_name, config, device):
+    scores = batch[-1]
+    if format_name == "csv":
+        features = batch[0]
+    elif format_name == "fen":
+        from fiveaichess.neural.dataset import decode_fens
+
+        features = decode_fens(batch[0])
+    else:
+        boards, metadata, _ = batch
+        if config.decode_device == "device":
+            boards = boards.to(device, non_blocking=config.non_blocking)
+            metadata = metadata.to(device, non_blocking=config.non_blocking)
+        features = decode_batch(boards, metadata, format_name == "packed")
+
+    if config.pin_memory and features.device.type == "cpu" and not features.is_pinned():
+        features = features.pin_memory()
+    return (features.to(device, non_blocking=config.non_blocking),
+            scores.to(device, non_blocking=config.non_blocking))
+
+
+def size(dataset):
+    return len(dataset) if isinstance(dataset, TensorDataset) else dataset.rows
+
+
+def training_data(config):
+    if (config.data_dir / "manifest.json").is_file():
+        from fiveaichess.neural.dataset import PositionBatches, load_manifest
+
+        manifest = load_manifest(config.data_dir)
+        training = PositionBatches(config.data_dir, manifest, "train", config.train_samples,
+                                   config.batch_size, shuffle_seed=config.seed)
+        validation = PositionBatches(config.data_dir, manifest, "validation",
+                                     config.validation_samples, config.batch_size)
+        dataset = {key: value for key, value in manifest.items() if key != "shards"}
+        format_name = manifest["format"]
+    else:
+        training = load_sample(config.data_dir / "train.csv", config.train_samples, config.seed)
+        validation = load_sample(config.data_dir / "validation.csv", config.validation_samples,
+                                 config.seed + 1)
+        format_name = "csv"
+        dataset = {"format": format_name, "split_rule": "existing PGN game split"}
+    dataset.update(directory=str(config.data_dir), train_sample_count=size(training),
+                   validation_sample_count=size(validation))
+    return training, validation, format_name, dataset
+
+
+@torch.inference_mode()
+def evaluate(model, batches, format_name, config, device, target_scale_cp):
+    error_sums = torch.zeros(2, dtype=torch.float64, device=device)
+    count = 0
+    model.eval()
+    for batch in batches:
+        features, scores = prepare_batch(batch, format_name, config, device)
+        errors = model(features).double() * target_scale_cp - scores
+        error_sums[0] += errors.abs().sum()
+        error_sums[1] += errors.square().sum()
+        count += len(scores)
+    absolute, squared = error_sums.tolist()
+    return {"positions": count, "mae_cp": absolute / count, "rmse_cp": sqrt(squared / count)}
+
+
+def train(config: TrainingConfig, *, verbose: bool = True) -> dict:
+    device = resolve_device(config)
+    effective = replace(config, device=str(device), output=config.checkpoint_path)
+    torch.manual_seed(effective.seed)
+    torch.set_num_threads(effective.threads)
+    training, validation, format_name, dataset = training_data(effective)
+    compact = format_name != "csv"
+    train_batches = make_loader(training, effective, training=True, compact=compact)
+    validation_batches = make_loader(validation, effective, compact=compact)
+    model = build_model(effective.hidden_widths).to(device)
+    huber_delta = effective.huber_delta * CP_PER_PAWN / effective.target_scale_cp
+    loss_function = nn.HuberLoss(delta=huber_delta) if effective.loss == "huber" else nn.MSELoss()
+    optimizer_type = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[effective.optimizer]
+    optimizer = optimizer_type(model.parameters(), lr=effective.learning_rate)
+    mixed = effective.precision != "fp32"
+    amp_dtype = torch.bfloat16 if effective.precision == "bf16" else torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=effective.precision == "fp16")
     best_state = None
+    best_validation = None
+    best_epoch = 0
+    epochs = []
+    if verbose:
+        print(json.dumps({"device": str(device), "dataset": dataset, "training_config": config_dict(effective)}),
+              flush=True)
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(1, effective.epochs + 1):
+        if compact:
+            training.set_epoch(epoch)
         model.train()
-        train_loss = 0.0
-        for features, targets in train_batches:
-            optimizer.zero_grad()
-            loss = loss_function(model(features), targets)
-            loss.backward()
-            optimizer.step()
-            train_loss += loss.item() * len(features)
-
-        model.eval()
-        with torch.inference_mode():
-            absolute_error = sum(
-                (model(features) - targets).abs().sum().item()
-                for features, targets in validation_batches
-            )
-        mae_cp = 100 * absolute_error / len(validation)
-        print(
-            f"Epoch {epoch}/{args.epochs} | "
-            f"train Huber loss {train_loss / len(training):.4f} | "
-            f"validation MAE {mae_cp:.1f} cp",
-            flush=True,
-        )
-        if mae_cp < best_mae:
-            best_mae = mae_cp
-            best_state = deepcopy(model.state_dict())
+        train_loss = torch.zeros((), device=device)
+        count = 0
+        with Measurements(device) as phase:
+            for batch in train_batches:
+                features, scores = prepare_batch(batch, format_name, effective, device)
+                if effective.clip_cp is not None:
+                    scores = scores.clamp(-effective.clip_cp, effective.clip_cp)
+                targets = scores / effective.target_scale_cp
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=mixed):
+                    loss = loss_function(model(features), targets)
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+                train_loss += loss.detach() * len(features)
+                count += len(features)
+        with Measurements(device) as validation_phase:
+            metrics = evaluate(model, validation_batches, format_name, effective, device,
+                               effective.target_scale_cp)
+        loss_value = train_loss.item() / count
+        if not isfinite(loss_value) or not all(isfinite(metrics[key]) for key in ("mae_cp", "rmse_cp")):
+            raise RuntimeError(f"Epoch {epoch} produced non-finite loss or validation metrics")
+        entry = {
+            "epoch": epoch, "train_loss": loss_value,
+            "train_positions": count, "train_positions_per_second": count / phase.report["seconds"],
+            "training": phase.report, "validation": {**metrics, **validation_phase.report},
+        }
+        epochs.append(entry)
+        if verbose:
+            print(json.dumps(entry), flush=True)
+        if best_validation is None or metrics["mae_cp"] < best_validation["mae_cp"]:
+            best_validation = metrics
+            best_epoch = epoch
+            best_state = {key: value.detach().to(device="cpu", copy=True)
+                          for key, value in model.state_dict().items()}
+        if effective.early_stopping_patience and epoch - best_epoch >= effective.early_stopping_patience:
+            break
 
     if best_state is None:
-        raise RuntimeError("Training did not produce a finite validation error.")
-
-    output = args.output or args.data_dir / "capri_mlp.pt"
+        raise RuntimeError("Training did not produce a valid checkpoint")
+    checkpoint = {
+        "checkpoint_version": CHECKPOINT_VERSION, "encoding_version": ENCODING_VERSION,
+        "score_perspective": SCORE_PERSPECTIVE, "target_scale_cp": effective.target_scale_cp,
+        "hidden_widths": effective.hidden_widths, "activation": effective.activation,
+        "training_config": config_dict(effective), "dataset": dataset,
+        "validation_metrics": best_validation, "epoch": best_epoch, "state_dict": best_state,
+    }
+    output = effective.checkpoint_path
     output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as temp_dir:
-        checkpoint = Path(temp_dir) / output.name
-        torch.save(best_state, checkpoint)
-        checkpoint.replace(output)
-    print(f"Saved best checkpoint to {output} (validation MAE {best_mae:.1f} cp).")
+    with TemporaryDirectory(dir=output.parent) as temp:
+        staging = Path(temp)
+        torch.save(checkpoint, staging / "model.pt")
+        save_config(effective, staging / "training.toml")
+        (staging / "model.pt").replace(output)
+        (staging / "training.toml").replace(output.with_suffix(output.suffix + ".toml"))
+    duration = sum(epoch["training"]["seconds"] for epoch in epochs)
+    report = {"checkpoint": str(output), "best_epoch": best_epoch,
+              "best_validation": best_validation, "epochs": epochs, "training_seconds": duration,
+              "train_positions_per_second": sum(ep["train_positions"] for ep in epochs) / duration}
+    if verbose:
+        print(json.dumps({key: value for key, value in report.items() if key != "epochs"}), flush=True)
+    return report
+
+
+def evaluate_test(config, checkpoint):
+    from fiveaichess.neural.dataset import PositionBatches, load_manifest
+
+    device = resolve_device(config)
+    torch.set_num_threads(config.threads)
+    manifest = load_manifest(config.data_dir)
+    test = PositionBatches(config.data_dir, manifest, "test", config.test_samples, config.batch_size)
+    model, scale = load_model(checkpoint)
+    return evaluate(model.to(device), make_loader(test, config), manifest["format"], config, device, scale)
+
+
+def add_training_options(parser):
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--output", type=Path, help="Checkpoint path (default: DATA_DIR/capri_mlp.pt)")
+    parser.add_argument("--hidden-widths", type=int, nargs="+")
+    parser.add_argument("--device")
+    parser.add_argument("--precision", choices=("fp32", "fp16", "bf16"))
+    parser.add_argument("--optimizer", choices=("adam", "adamw"))
+    parser.add_argument("--learning-rate", type=float)
+    parser.add_argument("--loss", choices=("huber", "mse"))
+    parser.add_argument("--huber-delta", type=float)
+    parser.add_argument("--target-scale-cp", type=float)
+    parser.add_argument("--clip-cp", type=float)
+    parser.add_argument("--no-clip", dest="clip_cp", action="store_const", const=None)
+    parser.add_argument("--epochs", type=int)
+    parser.add_argument("--train-samples", type=int)
+    parser.add_argument("--validation-samples", type=int)
+    parser.add_argument("--test-samples", type=int)
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--threads", type=int)
+    parser.add_argument("--workers", type=int)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--decode-device", choices=("cpu", "device"))
+    parser.add_argument("--pin-memory", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--non-blocking", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--early-stopping-patience", type=int)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--test-checkpoint", type=Path, help="Evaluate a selected model on the held-out split")
+    add_training_options(parser)
+    overrides = vars(parser.parse_args())
+    test_checkpoint = overrides.pop("test_checkpoint", None)
+    try:
+        config = load_config(TrainingConfig, overrides.pop("config", None), overrides)
+        if test_checkpoint:
+            print(json.dumps({"test": evaluate_test(config, test_checkpoint)}, indent=2))
+        else:
+            train(config)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path("data/capri_training"))
-    parser.add_argument("--output", type=Path, help="Checkpoint path (default: DATA_DIR/capri_mlp.pt)")
-    parser.add_argument("--epochs", type=positive_int, default=5)
-    parser.add_argument("--train-samples", type=positive_int, default=10_000)
-    parser.add_argument("--validation-samples", type=positive_int, default=2_000)
-    parser.add_argument("--batch-size", type=positive_int, default=256)
-    parser.add_argument("--threads", type=positive_int, default=2)
-    parser.add_argument("--seed", type=int, default=42)
-    train(parser.parse_args())
+    main()
