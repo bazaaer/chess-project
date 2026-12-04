@@ -218,3 +218,44 @@ counted as encoding and native feature enumeration is included in the
 forward call. Search matches pair each backend with the reference at equal
 depth and at equal time, with colors swapped. A small or unfinished match
 set provides a functional check and a limited sample of playing strength.
+
+## Search optimization and experiment isolation
+
+Each search can enable an incremental Zobrist key, a bounded transposition
+table, quiescence and the move-ordering heuristics independently. Baseline
+inference configuration leaves these switches off. A transposition table is
+local to one move search and survives iterative-deepening iterations. Its key
+includes piece placements, turn, castling rights and only legally capturable
+en passant. Exact scores and alpha/beta bounds require the same halfmove
+clock and reversible-history fingerprint. The history fingerprint retains
+multiplicity across repeated positions. A matching position can still supply
+a move for ordering across different histories. Mate scores are normalized
+on storage and shifted back for the current root ply on lookup.
+
+Quiescence uses stand-pat and searches captures and promotions in quiet
+positions. In check it searches all legal evasions, including quiet
+evasions beyond the configured tactical depth, until the position quiets
+or a terminal result or hard limit intervenes. Main and quiescence nodes
+share the same time and node budgets. Checkmate takes priority over
+automatic draws. Fivefold repetition and the 75-move rule use the real
+board history. The search restores both the position key and evaluator on
+every unwind, including when using the existing incremental evaluator.
+MVV-LVA sorts captures by victim value, promotion gain and attacker cost.
+Killer moves are local to the ply. History scores reward quiet cutoffs by
+side and move.
+
+The experiment runner uses named training configurations, standalone
+checkpoints and per-engine inference configuration. It includes a material
+baseline, accepts a Stockfish UCI executable and runs a round robin with
+colors reversed for each opening at each budget. The report records both
+finished outcomes and games that reach the ply cap. Stockfish uses one
+thread and a fresh UCI game context for each measured move. Search scores
+and tournament results depend on openings and budgets.
+
+Training recovery is atomic at epoch boundaries. The recovery file contains
+the latest model, optimizer, scaler, random generator state, validation
+history and best model. It is separate from the inference checkpoint and
+can resume after the last completed epoch. Identical run settings and
+dataset provenance are required, with a larger epoch limit allowed by the
+standalone trainer. A batch interrupted within an epoch is replayed as
+part of that epoch.

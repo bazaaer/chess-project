@@ -1,0 +1,23 @@
+# Provide a completed checkpoint and adjust paths for your worktree.
+depth = 2
+movetime_ms = 10
+max_plies = 80
+calls = 2000
+seed = 42
+# openings = "data/openings.fen"
+# stockfish = "/usr/games/stockfish"
+
+[[engine]]
+name = "reference"
+checkpoint = "data/capri_training/capri_mlp.pt"
+
+[[engine]]
+name = "optimized"
+config = "configs/experiments/search-optimized.toml"
+checkpoint = "data/capri_training/capri_mlp.pt"
+
+# To opt into training, add one or more entries like this and reference a
+# training name in [[engine]] with training = "my-run" instead of checkpoint.
+# [[training]]
+# name = "my-run"
+# config = "configs/training.toml"

@@ -1,0 +1,12 @@
+evaluator = "neural"
+backend = "native-bitboards"
+native_library = "data/inference/libcapri.so"
+
+transposition_table = true
+tt_entries = 65536
+tt_move_ordering = true
+quiescence = true
+quiescence_depth = 6
+mvv_lva = true
+killer_moves = true
+history_heuristic = true

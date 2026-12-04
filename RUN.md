@@ -351,3 +351,41 @@ The report and effective TOMLs record the checkpoint, settings and
 openings. Use a fresh output directory for each run. Trials with larger
 network widths or different CPU models require their own latency
 measurements.
+
+## 9. Search ablations and experiment runner
+
+Run from the search worktree with its own virtual environment. Build the
+optional native library as in section 8 and supply an existing checkpoint.
+
+```bash
+python -u -m fiveaichess.engines.capri_engine \
+    --config configs/experiments/search-optimized.toml \
+    --checkpoint data/capri_training/capri_mlp.pt --no-quiescence
+```
+
+The independent switches are `--transposition-table`,
+`--tt-move-ordering`, `--quiescence`, `--mvv-lva`, `--killer-moves`,
+and `--history-heuristic`, each with a matching `--no-…` option.
+The TT-move switch can populate and use move hints without enabling bound
+reuse. `--tt-entries` sets the table capacity. `--quiescence-depth` caps
+tactical continuation from positions outside check.
+
+Run a checkpoint-only experiment using the supplied example plan. The
+runner always includes MaterialUtility. Set `stockfish` to a local
+UCI executable to add it. Set `openings` to a text file with one FEN
+per line, or use the built-in opening suite. All experiment paths are
+relative to the worktree root unless given as absolute paths.
+
+```bash
+python -m scripts.run_experiments configs/experiments/search-tournament.toml data/search-run
+```
+
+Use one or more `[[training]]` entries to opt into training. Each names a
+training TOML. An `[[engine]]` can select that job with `training = "my-run"`
+in place of `checkpoint`. Training outputs go under the run directory.
+Rerunning the same plan in the same directory resumes saved training
+progress and reruns the benchmarks. The runner writes `report.json`,
+a flattened `report.csv`, the effective inference TOMLs and the input plan
+snapshot. For the standalone trainer, add `--save-progress` on the first
+run, then add `--resume` to continue from its adjacent `.pt.progress`
+file. Use `--epochs` to extend its epoch limit if desired.
