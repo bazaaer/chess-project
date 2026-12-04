@@ -15,7 +15,7 @@ except ModuleNotFoundError:  # Python 3.10
 
 FORMATS = ("fen", "bitboard-bin", "bitboard-parquet", "packed")
 PERSPECTIVES = ("white", "side-to-move")
-INFERENCE_BACKENDS = ("torch", "numpy", "sparse")
+INFERENCE_BACKENDS = ("torch", "numpy", "sparse", "incremental")
 COMPRESSIONS = ("zstd", "snappy", "gzip", "none")
 
 

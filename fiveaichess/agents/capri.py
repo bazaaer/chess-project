@@ -75,6 +75,12 @@ class capri(Agent):
         nodes = 0
         best_move = next(iter(board.legal_moves))
 
+        start_search = getattr(self.utility, "start_search", None)
+        evaluator = start_search(board) if start_search else None
+        push = evaluator.push if evaluator else board.push
+        pop = evaluator.pop if evaluator else board.pop
+        evaluate = evaluator.evaluate if evaluator else self.utility.board_value
+
         def minimax(
             depth: int, alpha: float, beta: float, ply: int
         ) -> tuple[float, chess.Move | None]:
@@ -98,7 +104,7 @@ class capri(Agent):
             ):
                 return 0, None
             if depth == 0:
-                return self.utility.board_value(board), None
+                return evaluate(board), None
 
             # Try the last completed iteration's best root move first.
             ordered_moves = sorted(
@@ -113,11 +119,11 @@ class capri(Agent):
             best_score = -inf if maximizing else inf
             selected_move = None
             for move in ordered_moves:
-                board.push(move)
+                push(move)
                 try:
                     score, _ = minimax(depth - 1, alpha, beta, ply + 1)
                 finally:
-                    board.pop()
+                    pop()
 
                 if maximizing:
                     if score > best_score:

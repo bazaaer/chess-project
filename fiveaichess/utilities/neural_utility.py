@@ -22,7 +22,14 @@ class NeuralUtility(Utility):
         if backend != "torch":
             from fiveaichess.neural.cpu_inference import NumpyInference
 
-            self.cpu = NumpyInference(self.model, sparse=backend == "sparse")
+            self.cpu = NumpyInference(self.model, sparse=backend in ("sparse", "incremental"))
+
+    def start_search(self, board):
+        if self.backend == "incremental":
+            from fiveaichess.neural.incremental import IncrementalSearch
+
+            return IncrementalSearch(self, board)
+        return None
 
     def board_value(self, board: chess.Board) -> int:
         return self.to_score(self.predict(board))
