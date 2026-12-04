@@ -1,10 +1,12 @@
 """Optional C++ FP32 backend with runtime AVX2 dispatch."""
 
 import ctypes as c
+import chess
 
 import numpy as np
 
 from fiveaichess.neural.cpu_inference import NumpyInference
+from fiveaichess.neural.encoding import NO_EP, board_metadata
 
 
 class NativeInference(NumpyInference):
@@ -29,7 +31,7 @@ class NativeInference(NumpyInference):
         self.widths = (c.c_int32 * (len(self.layers) + 1))(
             self.layers[0][0].shape[1], *(b.size for _, b in self.layers),
         )
-        self.indices = np.empty(781, dtype=np.int32)
+        self.indices = np.empty(70, dtype=np.int32)
         self.index_ptr = self.indices.ctypes.data_as(int_ptr)
         self.column_ptr = self.columns.ctypes.data_as(float_ptr)
 
@@ -41,3 +43,34 @@ class NativeInference(NumpyInference):
     def forward(self, encoded):
         return self.predict(self.column_ptr, self.index_ptr, encoded, self.weights, self.biases,
                             self.scratch, self.widths, len(self.layers), self.avx2)
+
+
+class NativeBitboardInference(NativeInference):
+    """Pass the live board masks directly across the native boundary."""
+
+    def __init__(self, model, library):
+        super().__init__(model, library, use_avx2=True)
+        self.predict_bitboards = self.library.capri_predict_bitboards
+        signature = self.predict.argtypes
+        self.predict_bitboards.argtypes = [*([c.c_uint64] * 7), c.c_int, c.c_int,
+                                           signature[0], *signature[3:]]
+        self.predict_bitboards.restype = c.c_float
+
+    def prepare(self, board):
+
+        if board.chess960:
+            flags, ep = board_metadata(board)
+        else:
+            rights = board.clean_castling_rights()
+            flags = (int(board.turn)
+                     | (bool(rights & chess.BB_H1) << 1)
+                     | (bool(rights & chess.BB_A1) << 2)
+                     | (bool(rights & chess.BB_H8) << 3)
+                     | (bool(rights & chess.BB_A8) << 4))
+            ep = board.ep_square if board.ep_square is not None and board.has_legal_en_passant() else NO_EP
+        return (board.pawns, board.knights, board.bishops, board.rooks, board.queens,
+                board.kings, board.occupied_co[chess.WHITE], flags, ep)
+
+    def forward(self, encoded):
+        return self.predict_bitboards(*encoded, self.column_ptr, self.weights, self.biases,
+                                     self.scratch, self.widths, len(self.layers), self.avx2)

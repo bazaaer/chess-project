@@ -20,11 +20,14 @@ class NeuralUtility(Utility):
         self.backend = backend
         self.cpu = None
         if backend.startswith("native"):
-            from fiveaichess.neural.native_inference import NativeInference
+            from fiveaichess.neural.native_inference import NativeBitboardInference, NativeInference
 
             if native_library is None:
                 raise ValueError("A native library path is required")
-            self.cpu = NativeInference(self.model, native_library, use_avx2=backend == "native")
+            if backend == "native-bitboards":
+                self.cpu = NativeBitboardInference(self.model, native_library)
+            else:
+                self.cpu = NativeInference(self.model, native_library, use_avx2=backend == "native")
         elif backend in ("int8", "int16"):
             from fiveaichess.neural.quantized_inference import QuantizedInference
 

@@ -65,3 +65,29 @@ extern "C" float capri_predict(
     }
     return scratch[layers - 1][0];
 }
+
+extern "C" float capri_predict_bitboards(
+    uint64_t pawns, uint64_t knights, uint64_t bishops, uint64_t rooks,
+    uint64_t queens, uint64_t kings, uint64_t white, int flags, int ep,
+    const float* columns, const float* const* weights, const float* const* biases,
+    float* const* scratch, const int32_t* widths, int layers, int avx2
+) {
+    const uint64_t masks[] = {pawns, knights, bishops, rooks, queens, kings};
+    int32_t active[70];
+    int count = 0;
+    for (int color = 0; color < 2; ++color) {
+        const uint64_t occupied = color == 0 ? white : ~white;
+        for (int piece = 0; piece < 6; ++piece) {
+            uint64_t bits = masks[piece] & occupied;
+            const int offset = (color * 6 + piece) * 64;
+            while (bits) {
+                active[count++] = offset + __builtin_ctzll(bits);
+                bits &= bits - 1;
+            }
+        }
+    }
+    for (int bit = 0; bit < 5; ++bit)
+        if (flags & (1 << bit)) active[count++] = 768 + bit;
+    if (ep < 64) active[count++] = 773 + (ep & 7);
+    return capri_predict(columns, active, count, weights, biases, scratch, widths, layers, avx2);
+}
