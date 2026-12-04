@@ -54,7 +54,11 @@ def latency(measure, examples, count):
 def measure_evaluation(agent, boards, count):
     utility = agent.utility
     results = {"evaluation": latency(utility.board_value, boards, count)}
-    if hasattr(utility, "model"):
+    cpu = getattr(utility, "cpu", None)
+    if cpu is not None:
+        results["encoding"] = latency(cpu.prepare, boards, count)
+        results["forward"] = latency(cpu.forward, [cpu.prepare(boards[0])], count)
+    elif hasattr(utility, "model"):
         import torch
 
         from fiveaichess.neural.encoding import encode_board, encode_board_bitboards
