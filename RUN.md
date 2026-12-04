@@ -169,3 +169,145 @@ UCI_ENGINE_PATH="/absolute/path/to/stockfish" python -m scripts.play_engine
 $env:UCI_ENGINE_PATH = 'C:\absolute\path\to\stockfish.exe'
 python -m scripts.play_engine
 ```
+
+## 6. Configure neural experiments
+
+Run these commands from the repository root. Existing invocations without
+`--config` continue to work. A TOML file supplies settings for one stage, and
+explicit CLI options override those values. Paths are relative to the working
+directory.
+
+| Stage | Example file | Program |
+| --- | --- | --- |
+| Preprocessing | `configs/preprocessing.toml` | `python -m scripts.preprocess_dataset` |
+| Training | `configs/training.toml` | `python -m scripts.train_neural_model` |
+| Inference | `configs/inference.toml` | `python -u -m fiveaichess.engines.capri_engine` |
+
+Install the training extras in the active environment. For CPU-only
+development with uv:
+
+```bash
+uv pip install --torch-backend cpu -e '.[training]'
+```
+
+On an NVIDIA machine with drivers installed, choose a compatible PyTorch
+CUDA build. With uv you can use `uv pip install --torch-backend auto -e
+'.[training]'`. Verify `python -c "import torch; print(torch.cuda.is_available())"`
+before starting the CUDA experiment. For CPU neural inference only,
+`uv pip install --torch-backend cpu -e '.[neural]'` is enough.
+
+### Prepare a local Parquet subset
+
+Put the existing Lichess Stockfish Normalized Parquet files under
+`data/lichess-stockfish-normalized`, or pass a local Parquet file or directory.
+Choose the source score convention only after checking it. The example uses
+`white` and asks a local Stockfish executable to verify that choice on
+decisive positions. If you have independently verified a side-to-move source,
+set `--score-perspective side-to-move`. The output must be a new directory.
+
+```bash
+python -m scripts.preprocess_dataset --config configs/preprocessing.toml \
+    --score-perspective white --verify-stockfish /usr/games/stockfish \
+    --max-positions 100000
+```
+
+For already verified data, omit `--verify-stockfish`. The manifest preserves
+source attribution, rejects unusable rows, and records the actual split
+counts. Add `--source-revision REVISION` to identify a specific snapshot.
+A small input may have too few distinct placements to populate every split.
+Increase the sample or adjust `split_percentages` before training.
+
+### Train, select and evaluate
+
+```bash
+# CPU training using the default FP32 Huber baseline on compact data
+python -m scripts.train_neural_model --config configs/experiments/mlp-128-32.toml
+
+# Override selected settings for a separate experiment
+python -m scripts.train_neural_model --config configs/experiments/mlp-64-32.toml \
+    --output data/capri_experiments/mlp-64-32-mse.pt --loss mse --epochs 3 --clip-cp 2000
+
+# On the RTX 3060, decode compact batches on CUDA using FP16 for the MLP
+python -m scripts.train_neural_model --config configs/experiments/rtx3060-fp16.toml
+
+# After selecting a model, evaluate its held-out test split
+python -m scripts.train_neural_model \
+    --config data/capri_experiments/mlp-128-32.pt.toml \
+    --test-checkpoint data/capri_experiments/mlp-128-32.pt
+```
+
+Widths, optimizer, learning rate, Huber delta, clipping, target scaling,
+sample counts, batch size, workers, device and precision can all be set in
+TOML. `clip_cp` is absent in the supplied baseline experiments, so clipping is
+disabled. `--no-clip` clears a configured clip limit. Set
+`early_stopping_patience` to a positive number of epochs to stop after that
+many epochs without validation MAE improvement. With no `test_samples` cap,
+final evaluation reads the whole test split. Log output and checkpoints
+record the actual settings and counts.
+
+To use the existing CSV workflow:
+
+```bash
+python -m scripts.prepare_training_data data/annotated.pgn data/capri_training
+python -m scripts.train_neural_model --config configs/training.toml
+```
+
+### Run inference with a checkpoint and optional telemetry
+
+```bash
+python -u -m fiveaichess.engines.capri_engine --config configs/inference.toml \
+    --evaluator neural --checkpoint data/capri_experiments/mlp-128-32.pt \
+    --telemetry data/capri_search.jsonl
+```
+
+The checkpoint defines the weights, architecture, score scale and feature
+version. To compare direct board encoders, use `--encoder bitboards` or
+`--encoder piece-map`. The engine still accepts UCI commands over stdin and
+emits UCI responses over stdout. `--no-telemetry` clears a log path from TOML.
+The telemetry file is separate from the UCI stream.
+
+## 7. Benchmark and test
+
+Start with a small subset. The dataset benchmark uses the same retained
+positions and labels for all formats, writes a report and a copy of the
+effective per-format configurations, and measures the time and space costs
+of each stage.
+
+```bash
+python -m scripts.benchmark_dataset data/bench-storage-cpu \
+    --preprocessing-config configs/preprocessing.toml --score-perspective white \
+    --max-positions 10000 --epochs 1 --train-samples 8000 --validation-samples 500
+
+# On CUDA, compare the default device decoder with --decode-device cpu.
+# To isolate transfer settings, compare --pin-memory --non-blocking with
+# --no-pin-memory --no-non-blocking in a separate output directory.
+python -m scripts.benchmark_dataset data/bench-storage-gpu \
+    --preprocessing-config configs/preprocessing.toml --score-perspective white \
+    --training-config configs/experiments/rtx3060-fp16.toml \
+    --max-positions 1000000 --train-samples 850000 --validation-samples 45000 \
+    --epochs 1 --project-positions 316000000
+```
+
+The benchmark commands assume White-relative scores have already been
+verified for this copy of the dataset. `--project-positions` estimates
+deployment storage from the measured subset. Its estimate depends on how
+representative that subset is. Measure larger sets only after verifying the
+pilot, and use a separate output directory for each run.
+
+Supply an existing weight-only checkpoint and one or more trained
+checkpoints to measure encoding, evaluation, search, and paired games:
+
+```bash
+python -m scripts.benchmark_engine data/bench-engine --config configs/inference.toml \
+    --model legacy=data/legacy_capri.pt \
+    --model trained=data/capri_experiments/mlp-128-32.pt \
+    --depth 2 --movetime-ms 50 --max-plies 80
+
+python -m unittest discover -s tests -v
+```
+
+Both search modes use the same opening positions and switch colors for every
+pair. Use `--openings` with a text file containing one FEN per line to select
+another opening suite. The output separates finished outcomes from games that
+reach the ply cap. Run the tests with the training extra installed. CUDA
+checks skip automatically when CUDA is unavailable.

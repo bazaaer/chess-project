@@ -1,249 +1,178 @@
-# Capri — Neural Evaluation Architecture
+# Capri neural training and inference
 
-Status: proposed design; not yet implemented or benchmarked.
-Scope: add a learned position evaluator to the existing Capri chess engine.
+Capri uses the same minimax, alpha-beta pruning, move ordering, iterative
+deepening and adaptive stopping with either evaluator. Material remains the
+default and requires no PyTorch. The search handles mates and automatic draws
+before evaluating a leaf. It reserves ±100,000 centipawns adjusted by ply for
+mate scores.
 
-## 1. Objective
+## Configuration and reproducibility
 
-Train a small neural network to estimate the strength of a chess position from the complete piece placement and available state metadata. The network replaces the evaluation heuristic, not the search algorithm.
-
-Requirements:
-
-- Keep the existing material evaluator as a reproducible baseline.
-- Use the existing Stockfish-labelled dataset for supervised regression.
-- Store preprocessed positions using four bits per square; decode batches on the GPU during training.
-- Keep local dataset storage within a few tens of GB and avoid storing expanded float tensors.
-- Support training on an RTX 3060 12 GB with as few as two VM vCPUs.
-- Prioritise fast single-position inference during chess search; a lower validation loss alone is not sufficient.
-
-## 2. Current repository architecture
-
-The following components already exist on main:
-
-| File | Responsibility |
+| Configuration | Settings |
 | --- | --- |
-| fiveaichess/agents/capri.py | Minimax, alpha-beta pruning, iterative deepening, basic move ordering, time/node/depth limits and terminal positions |
-| fiveaichess/utilities/utility.py | Utility interface, board_value(board) |
-| fiveaichess/utilities/material_utility.py | Weighted material evaluation in centipawns from White's perspective |
-| fiveaichess/engines/capri_engine.py | UCI engine using Capri with MaterialUtility and a five-second move budget |
+| `configs/preprocessing.toml` | Local input and output, source score convention, format, Parquet compression, depth filter, sample and storage limits, split percentages, seed, workers and batch/shard sizes |
+| `configs/training.toml` | Dataset, MLP widths, ReLU, device and precision, optimizer, loss and target units, sampling, batch transfer, checkpoint and early stopping |
+| `configs/inference.toml` | Evaluator, checkpoint, CPU threads, encoder, move budget, adaptive stopping and optional JSONL telemetry |
+| `configs/experiments/` | Four matched FP32 architecture configurations and an RTX 3060 mixed-precision experiment |
 
-Material values: pawn 100, knight 320, bishop 330, rook 500, queen 900. The agent handles checkmate and automatic draws separately; its mate score is 100,000, adjusted by ply.
+Each TOML file supplies one stage's top-level keys. A command uses explicit CLI
+values first, then values from its TOML file, then the typed defaults in
+`fiveaichess/config.py`. Relative paths are resolved from the working directory.
+Unknown keys, invalid types, out-of-range settings and unsupported options such
+as CUDA inference or neural search control are rejected. Parsing uses `tomllib`
+on Python 3.11+ and `tomli` on 3.10.
 
-The neural utility must keep the same board_value(board) contract: positive is favourable for White, negative for Black, and zero is neutral. It must not choose moves or alter the board.
+Every training checkpoint embeds its effective configuration. A separate
+`.pt.toml` records it for reruns, including the resolved device and output path.
+The dataset benchmark saves effective preprocessing and training TOMLs for each
+representation. The engine benchmark saves inference TOMLs for each candidate,
+plus the openings and search limits in its JSON report.
 
-```mermaid
-flowchart TD
-    U[UCI engine] --> A[Capri search]
-    A --> T{Terminal position?}
-    T -->|Yes| E[Exact mate or draw score]
-    T -->|No, evaluation needed| V[Utility interface]
-    V --> M[MaterialUtility: baseline]
-    V --> N[NeuralUtility: learned evaluation]
-    N --> B[Board encoder]
-    B --> P[Small neural network]
-    P --> C[Score in centipawns]
-```
+## Local dataset and splits
 
-## 3. Dataset
+The target source is the [Lichess Stockfish Normalized dataset](https://huggingface.co/datasets/mateuszgrzyb/lichess-stockfish-normalized)
+curated by Mateusz Grzyb under CC BY 4.0, based on the
+[Lichess evaluation database](https://database.lichess.org/#evals). It contains
+about 316 million positions across about 6.56 GB of Parquet. Prepare a local
+subset from a file or directory of Parquet parts. The reader selects
+`fen`, `depth`, `cp` and `mate` in bounded Arrow batches. A seeded file and
+row-group order plus per-file quotas spreads sampling over the input parts.
+Within a selected row group it reads sequentially. This is a reproducible
+subset, with no guarantee of uniform row sampling. The manifest records actual
+counts when filtering or an exhausted source leaves a subset below the cap.
 
-Source: [Lichess Stockfish Normalized](https://huggingface.co/datasets/mateuszgrzyb/lichess-stockfish-normalized), curated by Mateusz Grzyb, based on the [Lichess evaluation database](https://database.lichess.org/#evals).
+The operator declares the verified source convention as `white` or
+`side-to-move`. Preprocessing negates Black-to-move scores only for the second
+convention. With `--verify-stockfish`, it checks agreement with independent
+White-relative Stockfish scores on decisive Black-to-move positions and rejects
+ambiguous or inconsistent evidence. The check is bounded and records its
+agreement count. Missing or non-integral scores, mate labels, out-of-range
+signed int16 scores, invalid or terminal positions and rows below the depth
+threshold are excluded. FENs with four fields are accepted. Those positions
+carry no original clock or repetition history.
 
-The dataset card reports 316,072,343 distinct FEN records, 10 Parquet parts, and 6.56 GB total file size. The curated dataset is CC BY 4.0; preserve attribution. Its fields are:
+A seeded BLAKE2 hash of the canonical piece-placement field assigns rows to
+train, validation and test, 90/5/5 by default. Identical piece placements remain
+in one split even when turn or rights differ. Positions from the same game
+might reach different splits because the source has no game identifier.
+Training takes a fixed prefix of each distinct split and reshuffles train
+shards per epoch. Validation and the held-out test are used separately.
+Keep source revision, filter, split seed and sample limits fixed when comparing
+architectures. The existing annotated PGN to CSV workflow retains its game
+split and bounded reservoir sampling.
 
-| Field | Role |
+Preprocessing writes split shards and a manifest in a temporary directory, then
+publishes the finished directory. The manifest includes source attribution,
+optional source revision, file names and sizes, score convention, filters,
+rejection counts, splits, shard sizes and a fingerprint over accepted positions
+and labels in order. Interrupted preprocessing starts again from the input.
+The optional preprocessing process pool bounds outstanding work by the
+configured worker count and source batch size.
+
+## Storage and shared input
+
+| Format | On disk |
 | --- | --- |
-| fen | Piece placement, active colour, castling rights and en passant |
-| depth | Stockfish search depth; quality/filtering metadata |
-| cp | Centipawn evaluation, nullable |
-| mate | Signed mate distance, nullable |
+| `fen` | FEN Parquet, with original strings, depth and normalized targets. Re-sharded to compare the same filtered rows as the compact representations. |
+| `bitboard-bin` | 100 bytes per record. Twelve little-endian uint64 bitboards, one flags byte, one en passant byte and one little-endian int16 score. |
+| `bitboard-parquet` | Twelve uint64 columns, uint8 flags and en passant columns, and int16 centipawns. Parquet compression is configurable. |
+| `packed` | 36 bytes per record. Boards occupy 32 bytes, followed by the same four metadata and score bytes as the binary bitboards. |
 
-The four-field FEN does not preserve the halfmove clock, fullmove number or repetition history. Do not invent these as training features. The search continues to use the real board and its history for rule-based terminal detection.
+Packed codes are 0 for empty, 1–6 for White pawn through king and 7–12 for
+Black pawn through king. Square 2i is the low nibble of byte i. The flags
+byte encodes White to move in bit 0 and KQkq in bits 1–4. The en passant byte
+stores the legal square or 255. Binary shards have no alignment padding.
 
-### Target policy (initial experiment)
+The format-independent model input has exactly 781 FP32 features. It uses
+12 piece planes in White-then-Black pawn, knight, bishop, rook, queen, king
+order, each from a1 through h8. The remaining features are White to move,
+KQkq, and eight one-hot en passant files. The en passant features are set only
+when python-chess finds a legal capture. Storage preserves the original
+regression target in White-relative centipawns.
 
-- Confirm the source score convention against upstream documentation and a small set of reference Stockfish positions before preprocessing the full dataset. Convert to White's perspective if necessary; never flip a score twice.
-- Initially use valid, non-terminal records with a non-null cp and no mate label. Exclude mate-labelled records rather than treating null as zero.
-- Start by comparing a minimum search depth of 15 with unfiltered data; record the chosen threshold and number of retained rows.
-- Store the original signed centipawn target as int16 after range validation. For the first regression experiment, clip to [-2000, +2000] centipawns and divide by 100 at training time. This is a proposed hyperparameter, not a chess rule. Measure sensitivity to clipping.
-- Convert predictions back to centipawns at inference, constrain them to the trained range and reserve exact mate scores for the search.
-- Filter malformed or structurally invalid boards using python-chess (including missing kings, invalid castling/en-passant states). Structural checks do not prove historical reachability; inspect unusual positions and report rejection counts.
+At full source scale, uncompressed bitboards alone would occupy about 31.6 GB.
+The 36-byte records would occupy about 11.4 GB if every row survived. Raw
+source plus packed output would therefore be about 18 GB. The single-output
+preprocessor defaults to an 18 GB output cap, and the benchmark defaults to a
+25 GB combined raw and generated dataset budget. The benchmark reports the
+fastest measured representation whose projected storage fits both caps. Use a
+representative local sample to select a format for deployment. Packed is the
+default for a bounded pilot.
 
-## 4. One-time preprocessing and compact storage
+## Training and checkpoints
 
-Do not repeatedly parse FEN strings inside the training loop. Process the source Parquet in bounded batches, validate records, encode and write binary shards. Never load the whole dataset into RAM.
+A DataLoader reads batches from the selected shards. Binary inputs are mapped
+read-only and copied a batch at a time. Parquet is read in Arrow batches. The
+training loader can use persistent spawned workers. Compact tensors transfer
+to the selected device before decoding by default. PyTorch uses batched
+shifts for bitboards and nibble extraction and one-hot comparisons for packed
+boards. Set `decode_device = "cpu"` to decode compact batches before transfer.
+CUDA admits pinned host memory and non-blocking copies as independent
+settings. FEN parsing runs on CPU. VRAM and sampled GPU utilization are
+recorded when available.
 
-### 4-bit board encoding (format version 1)
+The default MLP is 781 → 128 → 32 → 1, with ReLU hidden layers and a linear
+output. The configuration permits any nonempty list of positive hidden
+widths. FP32 and Adam are the defaults. AdamW and CUDA FP16 or BF16 are
+additional options, subject to device support. The default Huber delta is
+1.0 pawn and MSE is available. The trainer divides White-relative centipawns
+by `target_scale_cp` (100 by default). It converts the pawn-unit Huber delta
+to that same scale. Optional clipping affects training targets. MAE and RMSE
+compare predictions with the original unclipped centipawn labels.
 
-Use square indices a1 = 0, b1 = 1, ..., h8 = 63, consistent with python-chess. Each square stores a categorical code, not a numeric piece value.
+Training selects the checkpoint with the lowest validation MAE. Optional early
+stopping counts epochs since the last MAE improvement. Epoch logs include
+training loss, phase duration, positions per second, validation MAE and RMSE,
+sampled process-tree RSS/CPU use, and CUDA peak allocated and reserved
+memory. Test evaluation is an explicit separate command after selection.
+The legacy CSV path still builds tensors for the configured reservoir sample.
 
-| Code | Piece | Code | Piece |
-| --- | --- | --- | --- |
-| 0 | Empty | 7 | Black pawn |
-| 1 | White pawn | 8 | Black knight |
-| 2 | White knight | 9 | Black bishop |
-| 3 | White bishop | 10 | Black rook |
-| 4 | White rook | 11 | Black queen |
-| 5 | White queen | 12 | Black king |
-| 6 | White king | 13–15 | Reserved / invalid |
+A versioned checkpoint contains the state dict, hidden widths, activation,
+input encoding version, score perspective, target centipawn scale, effective
+training configuration, dataset provenance and best validation metrics.
+Legacy weight-only state dicts use the original 128/32 ReLU widths and the
+100-centipawn scale. Inference configuration has no architecture or encoding
+version overrides.
 
-Two squares occupy one byte: square 2i in the low nibble, square 2i+1 in the high nibble. A board occupies exactly 32 bytes (64 x 4 bits).
+## Inference, search telemetry and benchmarks
 
-Proposed fixed-width record, little-endian:
+`NeuralUtility` loads weights once on CPU, uses `eval()` and
+`torch.inference_mode()`, and takes the live python-chess board directly.
+The default encoder uses `piece_map()`. A direct bitboard encoder is available
+for measured comparisons. Both produce the identical input. Scores are
+White-relative centipawns, clamped to ±20,000, with a neutral fallback for NaN.
+The training dataset and its storage format play no part in evaluation.
 
-| Byte offset | Size | Meaning |
-| --- | ---: | --- |
-| 0–31 | 32 | Packed board |
-| 32 | 1 | Flags: bit 0 = White to move; bits 1–4 = K, Q, k, q castling rights; bits 5–7 reserved zero |
-| 33 | 1 | En passant square 0–63; 255 = none |
-| 34–35 | 2 | Signed int16 White-perspective centipawn target |
+Search telemetry is disabled by default. An enabled engine appends JSONL
+iteration and stop records with board pieces and metadata, completed depth,
+best move, White score and its signed change, stable transition count, nodes,
+elapsed time, remaining time and stop reason. Records flush after the search.
+Hard time and node checks still run inside minimax. Fixed-depth, fixed-time
+and node-constrained UCI requests retain their existing precedence over
+adaptive stopping. Setting `adaptive_stopping = false` disables the early
+stop heuristic while leaving hard limits in force.
 
-Total: **36 bytes per retained position**, without alignment padding. Depth is used for filtering and summarised in the manifest, not stored in v1 records. If later needed per position, introduce a new schema version.
+- `scripts.benchmark_dataset` creates all four representations with one
+  fingerprint and measures preprocessing, file size, reading and decoding
+  throughput, training positions per second, CPU utilization, RSS and GPU
+  metrics. The decoder phase separates input reads from timed decode and
+  transfer. It synchronizes CUDA for each timed batch. The training phase
+  measures complete batches, including reading and optimization.
+- `scripts.benchmark_engine` separates encoder and forward-pass latency,
+  measures complete evaluation and search, and runs paired games with
+  swapped colors and identical openings. Supply a legacy checkpoint and
+  any newly trained models as separate variants. It reports move time,
+  nodes per second, completed depths and win/draw/loss/unfinished rates.
+  Compare fixed-depth and fixed-time results. A ply-capped unfinished game
+  stays unfinished in the outcome rates.
 
-Use binary shards with a manifest containing schema version, source revision, encoding order, score convention, filters, split seed, row counts, shard sizes and checksums. Write atomically and allow resuming at completed shard boundaries. Use a single shared encoding convention for dataset generation and inference.
+RSS is sampled for the process tree and may count shared pages more than
+once. CPU utilization is expressed as a percentage of one core. Reading
+benchmarks can use the OS page cache. GPU utilization comes from NVML when
+available and is coarse for short runs. Run representative comparisons on
+the target SSD and RTX 3060 with the same worker, transfer and precision
+settings. Treat synthetic fixtures as functional checks for these tools.
 
-### Storage budget
-
-Upper bounds assuming every source row is retained; actual size falls after filtering. GB = 10^9 bytes.
-
-| Representation | Bytes per board | Full dataset |
-| --- | ---: | ---: |
-| 12 x 8 x 8 float32 | 3072 | 970.97 GB |
-| 12 packed bitboards | 96 | 30.34 GB |
-| 4-bit piece codes | 32 | 10.11 GB |
-| Proposed full binary record | 36 | 11.38 GB |
-
-Keeping the original 6.56 GB dataset plus the 11.38 GB binary dataset would require approximately 17.94 GB before checkpoints, caches and temporary files. Target a 25 GB working dataset budget; this is a proposed limit. Avoid duplicated downloads, full uncompressed intermediate files and duplicate train/validation copies. Shards and checkpoints are generated artifacts and must not be committed to Git.
-
-## 5. Sampling and dataset splits
-
-The source has only a train split and the viewer is not a representative random sample. Do not simply take the first million rows.
-
-- Use deterministic seeded hashing of the canonical piece-placement key to assign train/validation/test groups (90/5/5 as a starting point). Keeping equal piece placements in one split prevents leakage through different turn/castling metadata.
-- Sample across source shards and inspect the distribution of score, material/game phase and depth. Shuffle training records with bounded memory, e.g. shuffle shards and batches; keep validation and test fixed.
-- Select nested training subsets of approximately 100k, 1M, 10M and optionally 50M positions for scaling experiments. Use the full dataset only if justified by the learning curves and hardware benchmark.
-- Record all filtering and sampling settings. Positions from the same game may still occur across splits because the source lacks game identifiers. Add independent game-based test positions if possible.
-
-## 6. Training data flow
-
-```mermaid
-flowchart TD
-    S[Parquet source] --> C[CPU: one-time validation and FEN packing]
-    C --> D[SSD: 36-byte records in shards]
-    D --> R[CPU: read packed batches]
-    R --> G[GPU: unpack nibbles and one-hot encode]
-    G --> I[Board tensor and metadata]
-    I --> N[MLP forward pass]
-    N --> L[Regression loss vs Stockfish target]
-    L --> O[Backpropagation and Adam]
-    O --> N
-```
-
-Transfer compact uint8 records and targets to the GPU in batches. Unpack both nibbles using vectorised bit operations, then compare against codes 1–12 to create the 12 binary piece planes. Empty squares are zero across all planes. Do not feed integer piece IDs as ordinal values.
-
-Model input:
-
-- Board: shape (B, 12, 8, 8); plane order white P,N,B,R,Q,K then black P,N,B,R,Q,K. Rows are ranks 1–8 and columns files a–h.
-- Metadata: shape (B, 13): one side-to-move flag, four castling flags, and eight en passant file flags (all zero for none). The side to move determines the en passant rank for standard chess.
-- Flattened MLP input: 768 + 13 = **781 features per position**.
-- Output: shape (B, 1), one scalar per position.
-
-CPU work during training is mainly reading packed batches rather than repeatedly parsing FEN. GPU decoding is a design choice to benchmark against a vectorised CPU decoder.
-
-## 7. Initial neural network
-
-Start with a small fully connected MLP rather than a large CNN to establish a fast baseline:
-
-```text
-781 inputs
-    -> Linear(256) + ReLU
-    -> Linear(128) + ReLU
-    -> Linear(64)  + ReLU
-    -> Linear(1)
-```
-
-The proposed model has 241,409 trainable parameters including biases (approximately 0.97 MB in FP32). No output activation is required for regression. A CNN or smaller MLP may be compared later. These are candidate architectures, not committed implementations.
-
-| Training setting | Starting choice |
-| --- | --- |
-| Framework | PyTorch |
-| Task | Supervised regression |
-| Loss | MSE on targets expressed in pawn units |
-| Optimizer | Adam, learning rate 0.001 |
-| Batch size | Test 1024, 2048, 4096 |
-| Epochs | Up to 10 initially; early stopping on validation loss |
-| Precision | FP32 baseline; benchmark CUDA mixed precision |
-| Metrics | MAE and RMSE in centipawns; errors by material phase and score range |
-
-Keep the best validation checkpoint and record model architecture, feature schema, target scaling, seed, dataset revision and training metrics. Load the final test split only for evaluation, not hyperparameter selection.
-
-## 8. Hardware and throughput
-
-Target: RTX 3060 12 GB, VM with two vCPUs initially (four if available), SSD-backed storage and approximately 8–16 GB RAM. Use host CPU exposure where appropriate. Start with zero or one DataLoader worker for the two-vCPU configuration, then measure whether additional workers help. Prefer contiguous batch reads, pinned memory and asynchronous transfer where beneficial. Do not assume a vCPU is a dedicated physical core.
-
-Measure preprocessing positions/s separately from end-to-end training positions/s. Use GPU utilisation, CPU utilisation, RAM and disk throughput to identify the bottleneck. Include warm-up, data transfer and batch decoding when timing.
-
-Illustrative training time, excluding preprocessing, validation and checkpoint writes:
-
-| Measured throughput (hypothetical) | 10M positions, 10 epochs | 316M positions, 1 epoch |
-| ---: | ---: | ---: |
-| 5,000 positions/s | 5.56 h | 17.56 h |
-| 20,000 positions/s | 1.39 h | 4.39 h |
-| 50,000 positions/s | 0.56 h | 1.76 h |
-
-These are arithmetic scenarios, not measured RTX 3060 or VM performance. Recalculate using the actual retained row count and measured throughput.
-
-## 9. Integration with Capri
-
-Introduce a NeuralUtility implementing the existing Utility interface. Load the chosen checkpoint once at engine startup, set inference/eval mode, and encode the live python-chess board using the same feature ordering as training. Return a finite White-perspective centipawn score. Do not invoke the GPU training decoder or parse FEN for every search node unless benchmarked as beneficial.
-
-Start inference on CPU: individual sequential leaf evaluations may incur more GPU launch/transfer overhead than they save. Benchmark model inference including board encoding, compare CPU and GPU if useful, and consider a lightweight exported runtime or smaller network if latency is excessive. Keep training dependencies optional for the material-only engine.
-
-The search, time constraints and terminal detection remain unchanged. Select MaterialUtility or NeuralUtility when constructing the engine. A future option may combine material with a learned residual, but the first experiment learns the full position evaluation directly.
-
-## 10. Proposed files
-
-These additions are a suggested layout and do not yet exist.
-
-```text
-fiveaichess/
-  utilities/
-    material_utility.py     # existing baseline
-    neural_utility.py       # new inference adapter
-  neural/
-    encoding.py             # shared board/metadata convention
-    dataset.py              # packed shard reader and batched decoder
-    model.py                # MLP architecture
-scripts/
-  preprocess_dataset.py     # streamed FEN -> packed shards
-  train_neural.py           # training and checkpoints
-  benchmark_neural.py       # throughput and evaluation latency
-  compare_utilities.py      # match experiments
-tests/
-  test_encoding.py
-  test_neural_utility.py
-```
-
-Generated dataset shards, manifests for local runs, model checkpoints and experiment logs belong in ignored local data/output directories or dedicated artifact storage. Keep small example fixtures and reproducible configuration in Git.
-
-## 11. Implementation and verification plan
-
-- [ ] Validate source label perspective and inspect representative positions; document dataset revision.
-- [ ] Define encoder/decoder and test round-trip for every piece code and square, both colours, castling, en passant, and invalid input.
-- [ ] Check GPU-decoded tensors against a trusted CPU reference and verify live inference encoding matches training encoding exactly.
-- [ ] Preprocess a representative pilot subset and verify the 36-byte record size, split separation and manifest.
-- [ ] Benchmark preprocessing and training on the two-vCPU VM; tune batch size, worker count and precision.
-- [ ] Train the small MLP on 100k–1M positions; compare MAE/RMSE against MaterialUtility on identical targets.
-- [ ] Integrate NeuralUtility; test correct score sign, finite output, exact terminal handling in Capri, and UCI operation under time limits.
-- [ ] Compare MaterialUtility and NeuralUtility in paired games with balanced colours and diverse opening positions, both fixed-depth and fixed-time.
-- [ ] Record wins/draws/losses, nodes/s, evaluation latency, reached depth, elapsed time and validation metrics.
-- [ ] Scale to 10M+ positions only if validation and engine strength justify it.
-
-Future experiments: CNN, quantisation or incremental evaluation, self-play with Stockfish labels, and eventually reinforcement learning. None is required for the initial supervised model.
-
-## References
-
-- Mateusz Grzyb (2025), [Lichess Chess Positions: ML-Ready Deduplicated Evaluations](https://huggingface.co/datasets/mateuszgrzyb/lichess-stockfish-normalized).
-- [Lichess open database — evaluation dataset](https://database.lichess.org/#evals).
-- Existing Capri repository: [chess-project](https://github.com/bazaaer/chess-project).
-
-All model dimensions, target filters, hyperparameters, storage budget and proposed paths above are initial design decisions to validate experimentally. No training or inference benchmark has yet been performed as part of this document.
+Future experiments after the baseline measurements include INT8 quantization,
+incremental first-layer evaluation, CNNs, self-play, reinforcement learning,
+neural search control and neural move ordering.
