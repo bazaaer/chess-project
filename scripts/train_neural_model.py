@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import hashlib
 from dataclasses import replace
 import json
 from math import isfinite, sqrt
@@ -135,7 +136,35 @@ def evaluate(model, batches, format_name, config, device, target_scale_cp):
     return {"positions": count, "mae_cp": absolute / count, "rmse_cp": sqrt(squared / count)}
 
 
-def train(config: TrainingConfig, *, verbose: bool = True) -> dict:
+def progress_path(output: Path) -> Path:
+    return output.with_suffix(output.suffix + ".progress")
+
+
+def save_progress(state, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temp:
+        staging = Path(temp) / "progress.pt"
+        torch.save(state, staging)
+        staging.replace(path)
+
+
+def resume_identity(effective, dataset):
+    config = config_dict(effective)
+    identity = {key: value for key, value in config.items() if key not in ("epochs", "output")}
+    if dataset["format"] == "csv":
+        hashes = {}
+        for split in ("train", "validation"):
+            digest = hashlib.sha256()
+            with (effective.data_dir / f"{split}.csv").open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+            hashes[split] = digest.hexdigest()
+        dataset = {**dataset, "sha256": hashes}
+    return {"config": identity, "dataset": dataset}
+
+
+def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
+          keep_progress: bool = False) -> dict:
     device = resolve_device(config)
     effective = replace(config, device=str(device), output=config.checkpoint_path)
     torch.manual_seed(effective.seed)
@@ -156,13 +185,38 @@ def train(config: TrainingConfig, *, verbose: bool = True) -> dict:
     best_validation = None
     best_epoch = 0
     epochs = []
+    output = effective.checkpoint_path
+    progress = progress_path(output)
+    identity = resume_identity(effective, dataset) if resume or keep_progress else None
+    if not compact:
+        train_batches.sampler.generator = torch.Generator()
+    if resume:
+        state = torch.load(progress, map_location="cpu", weights_only=True)
+        if state.get("version") != 1 or state.get("identity") != identity:
+            raise ValueError(f"Training options or dataset differ from {progress}")
+        epochs = state["epochs"]
+        if len(epochs) > effective.epochs:
+            raise ValueError("Requested epoch count precedes saved progress")
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        scaler.load_state_dict(state["scaler"])
+        best_state = state["best_state"]
+        best_validation = state["best_validation"]
+        best_epoch = state["best_epoch"]
+        torch.set_rng_state(state["cpu_rng"])
+        if device.type == "cuda":
+            torch.cuda.set_rng_state(state["cuda_rng"], device)
     if verbose:
         print(json.dumps({"device": str(device), "dataset": dataset, "training_config": config_dict(effective)}),
               flush=True)
 
-    for epoch in range(1, effective.epochs + 1):
+    for epoch in range(len(epochs) + 1, effective.epochs + 1):
+        if effective.early_stopping_patience and epoch - 1 - best_epoch >= effective.early_stopping_patience:
+            break
         if compact:
             training.set_epoch(epoch)
+        else:
+            train_batches.sampler.generator.manual_seed((effective.seed + epoch) % 2**64)
         model.train()
         train_loss = torch.zeros((), device=device)
         count = 0
@@ -199,8 +253,14 @@ def train(config: TrainingConfig, *, verbose: bool = True) -> dict:
             best_epoch = epoch
             best_state = {key: value.detach().to(device="cpu", copy=True)
                           for key, value in model.state_dict().items()}
-        if effective.early_stopping_patience and epoch - best_epoch >= effective.early_stopping_patience:
-            break
+        if identity is not None:
+            save_progress({
+                "version": 1, "identity": identity, "epochs": epochs, "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(), "scaler": scaler.state_dict(),
+                "best_state": best_state, "best_validation": best_validation, "best_epoch": best_epoch,
+                "cpu_rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+            }, progress)
 
     if best_state is None:
         raise RuntimeError("Training did not produce a valid checkpoint")
@@ -211,7 +271,6 @@ def train(config: TrainingConfig, *, verbose: bool = True) -> dict:
         "training_config": config_dict(effective), "dataset": dataset,
         "validation_metrics": best_validation, "epoch": best_epoch, "state_dict": best_state,
     }
-    output = effective.checkpoint_path
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temp:
         staging = Path(temp)
@@ -269,16 +328,20 @@ def add_training_options(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--save-progress", action="store_true", help="Save atomic epoch recovery state")
+    parser.add_argument("--resume", action="store_true", help="Resume from the adjacent .pt.progress file")
     parser.add_argument("--test-checkpoint", type=Path, help="Evaluate a selected model on the held-out split")
     add_training_options(parser)
     overrides = vars(parser.parse_args())
     test_checkpoint = overrides.pop("test_checkpoint", None)
+    resume = overrides.pop("resume", False)
+    keep_progress = overrides.pop("save_progress", False)
     try:
         config = load_config(TrainingConfig, overrides.pop("config", None), overrides)
         if test_checkpoint:
             print(json.dumps({"test": evaluate_test(config, test_checkpoint)}, indent=2))
         else:
-            train(config)
+            train(config, resume=resume, keep_progress=keep_progress)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 
