@@ -20,6 +20,21 @@ class SearchLimitReached(Exception):
     """The search has exhausted its time or node budget."""
 
 
+def announced_draw_move(board):
+    """Return a move that would make a draw claim possible from this turn."""
+    if (board.halfmove_clock < 7 or board.is_repetition(3) or board.is_fifty_moves()
+            or not board.can_claim_draw()):
+        return None
+    for move in board.legal_moves:
+        board.push(move)
+        try:
+            if board.is_repetition(3) or board.is_fifty_moves():
+                return move
+        finally:
+            board.pop()
+    return None
+
+
 class capri(Agent):
     name = "Capri"
     author = "Lander & Alec"
@@ -81,7 +96,9 @@ class capri(Agent):
         if "mate" in constraints:
             depth_limit = min(depth_limit, max(1, 2 * constraints["mate"] - 1))
         nodes = 0
-        best_move = next(iter(board.legal_moves))
+        config = self.search_config
+        draw_move = announced_draw_move(board) if config.claim_draws else None
+        best_move = draw_move or next(iter(board.legal_moves))
 
         start_search = getattr(self.utility, "start_search", None)
         evaluator = start_search(board) if start_search else None
@@ -89,7 +106,6 @@ class capri(Agent):
         pop = evaluator.pop if evaluator else board.pop
         static_evaluation = evaluator.evaluate if evaluator else self.utility.board_value
 
-        config = self.search_config
         keys = PositionKeys(board) if config.transposition_table or config.tt_move_ordering else None
         table = TranspositionTable(config.tt_entries, config.tt_memory_mib) if keys is not None else None
         ordering = MoveOrdering(config)
@@ -282,6 +298,8 @@ class capri(Agent):
             completed_depth = depth
             if move is not None:
                 best_move = move
+            elif draw_move is not None and score == 0:
+                best_move = draw_move
 
             now = monotonic()
             logger.debug(

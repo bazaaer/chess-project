@@ -127,6 +127,18 @@ class SearchOptimizationTests(unittest.TestCase):
         for uci in result["pv"]:
             board.push_uci(uci)
 
+    def test_announced_threefold_uses_the_claim_enabling_move(self):
+        board = chess.Board()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1"):
+            board.push_uci(uci)
+        self.assertTrue(board.can_claim_threefold_repetition())
+        self.assertFalse(board.is_repetition(3))
+        agent = capri(MaterialUtility(), 5, search_config=InferenceConfig(claim_draws=True))
+        before = board.fen()
+        with patch.object(agent.utility, "board_value", return_value=250):
+            self.assertEqual(agent.calculate_move(board, {"depth": 2}).uci(), "f6g8")
+        self.assertEqual(board.fen(), before)
+
     def test_tactical_recapture_changes_horizon_move(self):
         board = chess.Board("4k3/8/8/3p4/4p3/8/4Q3/4K3 w - - 0 1")
         baseline, _ = search(board, InferenceConfig(), depth=1)
