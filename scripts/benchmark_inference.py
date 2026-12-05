@@ -43,10 +43,27 @@ def timing(function, cases, calls):
         start = perf_counter_ns()
         function(case)
         samples[index] = perf_counter_ns() - start
+    return statistics(samples)
+
+
+def statistics(samples):
     median, p95, p99 = np.percentile(samples, (50, 95, 99)) / 1000
     return {"mean_us": float(samples.mean() / 1000), "median_us": float(median),
             "p95_us": float(p95), "p99_us": float(p99),
-            "per_second": float(1e9 / samples.mean()), "calls": calls}
+            "per_second": float(1e9 / samples.mean()), "calls": len(samples)}
+
+
+def paired_timing(push, pop, cases, calls, *, time_first):
+    samples = np.empty(calls)
+    for index in range(calls):
+        case = cases[index % len(cases)]
+        start = perf_counter_ns()
+        push(case)
+        middle = perf_counter_ns()
+        pop(case)
+        finish = perf_counter_ns()
+        samples[index] = middle - start if time_first else finish - middle
+    return statistics(samples)
 
 
 def measurements(utility, boards, transitions, reference, calls):
@@ -76,7 +93,7 @@ def measurements(utility, boards, transitions, reference, calls):
         result["forward"] = timing(forward, encoded, calls)
         if hasattr(cpu, "avx2"):
             result["avx2_active"] = bool(cpu.avx2)
-        if utility.backend == "incremental":
+        if utility.backend == "incremental" or utility.backend.startswith("native-incremental"):
             sessions = [(utility.start_search(board), move) for board, move in transitions]
 
             def update(case):
@@ -96,10 +113,21 @@ def measurements(utility, boards, transitions, reference, calls):
             rounded = np.asarray([utility.to_score(value) for value in reference])
             result["incremental_max_rounded_error_cp"] = int(np.abs(predictions - rounded).max())
             result["update_and_restore"] = timing(update, sessions, calls)
+            def push_only(case):
+                session, move = case
+                session.push(move)
+
+            def pop_only(case):
+                case[0].pop()
+
+            result["update"] = paired_timing(push_only, pop_only, sessions, calls, time_first=True)
+            result["restore"] = paired_timing(push_only, pop_only, sessions, calls, time_first=False)
             result["update_evaluate_restore"] = timing(edge, sessions, calls)
             for session, move in sessions:
                 session.push(move)
             result["cached_evaluation"] = timing(lambda case: case[0].evaluate(None), sessions, calls)
+            for session, _ in sessions:
+                session.pop()
     result["resources"] = resource.report
     return result
 

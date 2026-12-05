@@ -74,3 +74,59 @@ class NativeBitboardInference(NativeInference):
     def forward(self, encoded):
         return self.predict_bitboards(*encoded, self.column_ptr, self.weights, self.biases,
                                      self.scratch, self.widths, len(self.layers), self.avx2)
+
+
+class NativeIncrementalInference(NativeBitboardInference):
+    def __init__(self, model, library, use_avx2):
+        super().__init__(model, library)
+        self.avx2 = int(self.avx2 and use_avx2)
+        board_types = self.predict_bitboards.argtypes[:9]
+        self.create = self.library.capri_acc_new
+        self.create.argtypes = [c.POINTER(c.c_float)] * 2 + [c.c_int] * 2 + board_types
+        self.create.restype = c.c_void_p
+        self.advance = self.library.capri_acc_push
+        self.advance.argtypes = [c.c_void_p, *board_types]
+        self.advance.restype = c.c_int
+        self.restore = self.library.capri_acc_pop
+        self.restore.argtypes = [c.c_void_p]
+        self.restore.restype = None
+        self.cached = self.library.capri_acc_evaluate
+        self.cached.argtypes = [c.c_void_p, *self.predict.argtypes[3:-1]]
+        self.cached.restype = c.c_float
+        self.release = self.library.capri_acc_free
+        self.release.argtypes = [c.c_void_p]
+        self.release.restype = None
+
+
+class NativeSearch:
+    def __init__(self, utility, board):
+        from weakref import finalize
+
+        self.utility = utility
+        self.cpu = utility.cpu
+        self.board = board
+        self.handle = self.cpu.create(self.cpu.column_ptr, self.cpu.biases[0], self.cpu.widths[1],
+                                      self.cpu.avx2, *self.cpu.prepare(board))
+        if not self.handle:
+            raise MemoryError("Unable to allocate the native accumulator")
+        self._release = finalize(self, self.cpu.release, self.handle)
+
+    def push(self, move):
+        self.board.push(move)
+        try:
+            if not self.cpu.advance(self.handle, *self.cpu.prepare(self.board)):
+                raise MemoryError("Unable to grow the native accumulator")
+        except BaseException:
+            self.board.pop()
+            raise
+
+    def pop(self):
+        self.board.pop()
+        self.cpu.restore(self.handle)
+
+    def predict(self):
+        cpu = self.cpu
+        return cpu.cached(self.handle, cpu.weights, cpu.biases, cpu.scratch, cpu.widths, len(cpu.layers))
+
+    def evaluate(self, _board):
+        return self.utility.to_score(self.predict())

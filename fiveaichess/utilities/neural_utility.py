@@ -24,7 +24,12 @@ class NeuralUtility(Utility):
 
             if native_library is None:
                 raise ValueError("A native library path is required")
-            if backend == "native-bitboards":
+            if backend.startswith("native-incremental"):
+                from fiveaichess.neural.native_inference import NativeIncrementalInference
+
+                self.cpu = NativeIncrementalInference(
+                    self.model, native_library, use_avx2=backend == "native-incremental")
+            elif backend == "native-bitboards":
                 self.cpu = NativeBitboardInference(self.model, native_library)
             else:
                 self.cpu = NativeInference(self.model, native_library, use_avx2=backend == "native")
@@ -38,6 +43,10 @@ class NeuralUtility(Utility):
             self.cpu = NumpyInference(self.model, sparse=backend in ("sparse", "incremental"))
 
     def start_search(self, board):
+        if self.backend.startswith("native-incremental"):
+            from fiveaichess.neural.native_inference import NativeSearch
+
+            return NativeSearch(self, board)
         if self.backend == "incremental":
             from fiveaichess.neural.incremental import IncrementalSearch
 
