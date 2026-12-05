@@ -1,12 +1,14 @@
 """Compare Capri evaluator latency, search and color-balanced games."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import replace
 from itertools import combinations
 import json
 import os
 from pathlib import Path
+from math import log10
+from random import Random
 import platform
 import re
 from time import perf_counter
@@ -78,7 +80,12 @@ def search(agent, board, constraints, state):
     elapsed = perf_counter() - start
     return move, {"nodes": state["nodes"], "depth": state["depth"], "seconds": elapsed,
                   "stop_reason": state["reason"], "tt_hits": state.get("tt_hits", 0),
-                  "qnodes": state.get("qnodes", 0)}
+                  "qnodes": state.get("qnodes", 0), "main_nodes": state.get("main_nodes", state["nodes"]),
+                  "tt_probes": state.get("tt_probes", 0),
+                  "beta_cutoffs": state.get("beta_cutoffs", 0),
+                  "first_move_cutoffs": state.get("first_move_cutoffs", 0),
+                  "evaluation_seconds": state.get("evaluation_seconds", 0.0),
+                  "ordering_seconds": state.get("ordering_seconds", 0.0)}
 
 
 def summarize(searches):
@@ -88,13 +95,15 @@ def summarize(searches):
     return {"searches": count, "nodes": nodes, "nodes_per_second": nodes / seconds if seconds else None,
             "mean_depth": sum(record["depth"] for record in searches) / count if count else None,
             "mean_move_seconds": seconds / count if count else None,
-            "tt_hits": sum(record["tt_hits"] for record in searches),
-            "qnodes": sum(record["qnodes"] for record in searches),
+            **{metric: sum(record[metric] for record in searches) for metric in
+               ("tt_hits", "tt_probes", "qnodes", "main_nodes", "beta_cutoffs", "first_move_cutoffs",
+                "evaluation_seconds", "ordering_seconds")},
             "max_depth": max((record["depth"] for record in searches), default=None),
             "stop_reasons": dict(Counter(record["stop_reason"] for record in searches))}
 
 
-def play_pair(first, second, variant_agents, openings, constraints, max_plies):
+def play_pair(first, second, variant_agents, openings, constraints, max_plies, *,
+              claim_draw=True, record_moves=False):
     games = []
     results = {label: Counter(win=0, draw=0, loss=0, unfinished=0) for label in (first, second)}
     samples = {first: [], second: []}
@@ -102,16 +111,19 @@ def play_pair(first, second, variant_agents, openings, constraints, max_plies):
         for white, black in ((first, second), (second, first)):
             board = opening.copy()
             plies = 0
+            moves = []
             for _ in range(max_plies):
-                if board.is_game_over(claim_draw=True):
+                if board.is_game_over(claim_draw=claim_draw):
                     break
                 label = white if board.turn else black
                 agent, state = variant_agents[label]
                 move, stats = search(agent, board, constraints, state)
                 samples[label].append(stats)
+                if record_moves:
+                    moves.append(move.uci())
                 board.push(move)
                 plies += 1
-            outcome = board.outcome(claim_draw=True)
+            outcome = board.outcome(claim_draw=claim_draw)
             if outcome is None:
                 results[white]["unfinished"] += 1
                 results[black]["unfinished"] += 1
@@ -124,13 +136,49 @@ def play_pair(first, second, variant_agents, openings, constraints, max_plies):
                 results[loser]["loss"] += 1
             games.append({"opening": index, "white": white, "black": black, "plies": plies,
                           "result": outcome.result() if outcome else "*",
-                          "termination": outcome.termination.name if outcome else "ply_cap"})
+                          "termination": outcome.termination.name if outcome else "ply_cap",
+                          **({"moves": moves} if record_moves else {})})
     return {
         "variants": [first, second], "games": games, "outcomes": results,
+        "game_count": len(games),
+        "termination_counts": dict(Counter(game["termination"] for game in games)),
+        "finished_score_percentage": {label: (100 * (counts["win"] + counts["draw"] * 0.5)
+            / (len(games) - counts["unfinished"]) if counts["unfinished"] != len(games) else None)
+            for label, counts in results.items()},
+        "paired_elo": paired_elo(games, first, openings),
         "outcome_rates": {label: {key: count / len(games) for key, count in counts.items()}
                           for label, counts in results.items()},
         "search": {label: summarize(samples[label]) for label in (first, second)},
     }
+
+
+def paired_elo(games, label, openings):
+    groups = defaultdict(list)
+    for game in games:
+        if game["result"] == "*":
+            return None
+        score = 0.5 if game["result"] == "1/2-1/2" else float(
+            (game["result"] == "1-0") == (game["white"] == label))
+        groups[openings[game["opening"]].fen()].append(score)
+    # Bootstrap the distinct opening blocks, including both colors and repeats.
+    if len(groups) < 30:
+        return None
+    samples = [sum(block) / len(block) for block in groups.values()]
+    score = sum(samples) / len(samples)
+    if not 0 < score < 1:
+        return None
+    rng = Random(42)
+    distribution = sorted(sum(rng.choices(samples, k=len(samples))) / len(samples)
+                          for _ in range(1200))
+    low, high = distribution[30], distribution[1169]
+    if not 0 < low <= high < 1:
+        return None
+
+    def elo(points):
+        return 400 * log10(points / (1 - points))
+
+    return {"variant": label, "estimate": elo(score), "interval_95": [elo(low), elo(high)],
+            "distinct_openings": len(groups)}
 
 
 def benchmark(config, models, openings, output, limits, calls, max_plies):

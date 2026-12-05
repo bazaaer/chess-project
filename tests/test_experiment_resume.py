@@ -116,3 +116,18 @@ class ExperimentTests(unittest.TestCase):
             result = train(config, verbose=False)
             self.assertIn("optimizer_seconds", result["epochs"][0]["profile"])
             self.assertEqual(torch.load(config.checkpoint_path, weights_only=True)["hidden_widths"], (16, 5))
+
+    def test_discovery_missing_and_node_limits(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            plan = path / "plan.toml"
+            plan.write_text(
+                "calls = 1\ndepth = 1\nmovetime_ms = 1\nnodes = 3\nmax_plies = 1\n"
+                "discover = ['missing/*.pt']\n[[engine]]\nname = 'absent'\ncheckpoint = 'missing.pt'\n"
+                "[[engine]]\nname = 'material-copy'\n", encoding="utf-8",
+            )
+            report = run(plan, path / "report")
+            self.assertEqual(set(report["matches"]), {"depth", "time", "nodes"})
+            self.assertIn("absent", report["skipped"])
+            self.assertIn("missing/*.pt", report["skipped"])
+            self.assertTrue((path / "report/games.pgn").is_file())
