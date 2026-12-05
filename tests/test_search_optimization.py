@@ -107,6 +107,17 @@ class SearchOptimizationTests(unittest.TestCase):
         winning.set_piece_at(chess.A2, chess.Piece(chess.PAWN, chess.WHITE))
         self.assertGreater(search(winning, InferenceConfig(claim_draws=True), depth=1)[1]
                            ["score_cp_white"], 0)
+        repetition = chess.Board()
+        for uci in ("g1f3", "g8f6", "f3g1", "f6g8") * 2:
+            repetition.push_uci(uci)
+        self.assertTrue(repetition.can_claim_threefold_repetition())
+        events = []
+        agent = capri(MaterialUtility(), 5, search_config=InferenceConfig(claim_draws=True),
+                      telemetry=events.append)
+        with patch.object(agent.utility, "board_value", return_value=-100):
+            self.assertIn(agent.calculate_move(repetition, {"depth": 1}), repetition.legal_moves)
+        self.assertEqual(events[-1]["score_cp_white"], 0)
+
         board = chess.Board()
         config = replace(OPTIMIZATIONS, pv_ordering=True, search_instrumentation=True)
         _, result = search(board, config, depth=3)

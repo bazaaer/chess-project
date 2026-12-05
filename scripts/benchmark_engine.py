@@ -82,6 +82,7 @@ def search(agent, board, constraints, state):
                   "stop_reason": state["reason"], "tt_hits": state.get("tt_hits", 0),
                   "qnodes": state.get("qnodes", 0), "main_nodes": state.get("main_nodes", state["nodes"]),
                   "tt_probes": state.get("tt_probes", 0),
+                  "effective_branching_factor": state.get("effective_branching_factor"),
                   "beta_cutoffs": state.get("beta_cutoffs", 0),
                   "first_move_cutoffs": state.get("first_move_cutoffs", 0),
                   "evaluation_seconds": state.get("evaluation_seconds", 0.0),
@@ -92,9 +93,17 @@ def summarize(searches):
     count = len(searches)
     seconds = sum(record["seconds"] for record in searches)
     nodes = sum(record["nodes"] for record in searches)
+    cutoffs = sum(record["beta_cutoffs"] for record in searches)
+    probes = sum(record["tt_probes"] for record in searches)
+    branching = [record["effective_branching_factor"] for record in searches
+                 if record["effective_branching_factor"] is not None]
     return {"searches": count, "nodes": nodes, "nodes_per_second": nodes / seconds if seconds else None,
             "mean_depth": sum(record["depth"] for record in searches) / count if count else None,
             "mean_move_seconds": seconds / count if count else None,
+            "first_move_cutoff_rate": sum(record["first_move_cutoffs"] for record in searches) / cutoffs
+            if cutoffs else None,
+            "tt_useful_hit_rate": sum(record["tt_hits"] for record in searches) / probes if probes else None,
+            "mean_effective_branching_factor": sum(branching) / len(branching) if branching else None,
             **{metric: sum(record[metric] for record in searches) for metric in
                ("tt_hits", "tt_probes", "qnodes", "main_nodes", "beta_cutoffs", "first_move_cutoffs",
                 "evaluation_seconds", "ordering_seconds")},

@@ -10,3 +10,7 @@ quiescence_depth = 6
 mvv_lva = true
 killer_moves = true
 history_heuristic = true
+pv_ordering = true
+promotion_ordering = true
+tt_memory_mib = 64
+quiescence_evasions = 8

@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 from time import perf_counter
 from tempfile import TemporaryDirectory
+from shutil import disk_usage
 
 import chess
 import torch
@@ -234,7 +235,7 @@ class BatchProfile:
 
 
 def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
-          keep_progress: bool = True) -> dict:
+          keep_progress: bool = True, skip_completed: bool = False) -> dict:
     device = resolve_device(config)
     effective = replace(config, device=str(device), output=config.checkpoint_path)
     output = effective.checkpoint_path
@@ -269,6 +270,10 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
     best_validation = None
     best_epoch = 0
     epochs = []
+    output.parent.mkdir(parents=True, exist_ok=True)
+    estimated_bytes = 40 * sum(parameter.numel() for parameter in model.parameters())
+    if disk_usage(output.parent).free < estimated_bytes:
+        raise OSError(f"Insufficient disk space for checkpoint staging at {output.parent}")
     identity = resume_identity(effective, dataset) if resume or keep_progress else None
     if not compact:
         train_batches.sampler.generator = torch.Generator()
@@ -298,6 +303,17 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
         print(json.dumps({"device": str(device), "dataset": dataset, "training_config": config_dict(effective)}),
               flush=True)
 
+    sidecar = output.with_suffix(output.suffix + ".toml")
+
+    def publish_config():
+        with TemporaryDirectory(dir=output.parent) as temp:
+            path = Path(temp) / "training.toml"
+            save_config(effective, path)
+            path.replace(sidecar)
+
+    if not sidecar.exists():
+        publish_config()
+
     def publish_best():
         checkpoint = {
             "checkpoint_version": CHECKPOINT_VERSION, "encoding_version": ENCODING_VERSION,
@@ -308,7 +324,8 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
         }
         save_progress(checkpoint, output)
 
-    for epoch in range(len(epochs) + 1, effective.epochs + 1):
+    completed_at_start = len(epochs)
+    for epoch in range(completed_at_start + 1, effective.epochs + 1):
         if effective.early_stopping_patience and epoch - 1 - best_epoch >= effective.early_stopping_patience:
             break
         if compact:
@@ -387,14 +404,18 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
 
     if best_state is None:
         raise RuntimeError("Training did not produce a valid checkpoint")
-    if resume:
+    already_complete = (resume and skip_completed and len(epochs) == completed_at_start
+                        and output.is_file() and sidecar.is_file())
+    if already_complete:
+        published = torch.load(output, map_location="cpu", weights_only=True)
+        already_complete = (published.get("epoch") == best_epoch
+                            and published.get("training_config") == config_dict(effective))
+    if resume and not already_complete:
         # Recover an inference checkpoint if the previous process stopped
         # between publishing its epoch state and publishing the best weights.
         publish_best()
-    with TemporaryDirectory(dir=output.parent) as temp:
-        staging = Path(temp) / "training.toml"
-        save_config(effective, staging)
-        staging.replace(output.with_suffix(output.suffix + ".toml"))
+    if not already_complete:
+        publish_config()
     duration = sum(epoch["training"]["seconds"] for epoch in epochs)
     report = {"checkpoint": str(output), "best_epoch": best_epoch,
               "best_validation": best_validation, "epochs": epochs, "training_seconds": duration,

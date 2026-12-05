@@ -259,3 +259,81 @@ can resume after the last completed epoch. Identical run settings and
 dataset provenance are required, with a larger epoch limit allowed by the
 standalone trainer. A batch interrupted within an epoch is replayed as
 part of that epoch.
+
+## Search diagnostics and repetition
+
+The transposition table checks the full position signature on a Zobrist hit.
+Bound reuse also requires matching halfmove clocks and reversible-history
+fingerprints. Replacement favors depth within an iterative-deepening
+generation and allows old slots to be replaced in the next generation.
+`tt_memory_mib` applies a conservative Python allocation estimate, alongside
+`tt_entries`. Reported memory is an estimate and excludes the interpreter and
+the temporary position-key stack.
+
+`pv_ordering` follows a legal prefix of the previous completed iteration.
+`promotion_ordering`, MVV-LVA, killer moves and history each influence ordering
+only. A transposition cutoff can shorten the reported PV. Detailed counters
+and timers are enabled only with `search_instrumentation` and a telemetry
+consumer. The reported branching factor uses main nodes across completed and
+interrupted iterations, so it is an estimate. A q-node or forced-evasion cap
+aborts the current iteration, allowing the last completed move to stand.
+
+Automatic fivefold and 75-move draws apply independently of claimable
+draws. `claim_draws` enables an optional zero score where the side to move can
+claim and still lets it search for a win. UCI still emits a legal move, as this
+interface has no separate claim action. The tournament runner's
+`adjudicate_claims` switch controls whether claimable games are automatically
+adjudicated by the harness. Compare its two settings when investigating
+threefold results. PGNs and reports retain the exact termination reason.
+
+## Native incremental inference and training recovery
+
+`native-incremental` sends board masks and metadata to one native accumulator
+per search. C++ applies changed feature columns and copies the parent
+accumulator into a contiguous per-ply stack. Pop restores the parent by
+moving the stack index. AVX2 accelerates updates and the network tail when
+available. `native-incremental-scalar` provides the same algorithm with scalar
+operations. At a standalone board both backends use native bitboard
+recomputation. Benchmark cached evaluations separately from native push/pop
+and the combined cycle. FP32 backends keep the existing checkpoint contract.
+
+Warm start adopts feature scale and layer widths from an inference checkpoint
+and starts a new optimizer. Exact resume instead loads the latest epoch's
+weights, optimizer, scheduler, scaler and RNG state from `.pt.progress`.
+The best inference checkpoint stays in the compatible `.pt` format.
+Publication is atomic per file. After an interruption between writes, resume
+can recover the best model from its epoch state. Version-1 recovery files
+are accepted for the original constant schedule. CPU single-thread
+continuation was tested bitwise. Threaded FP32 reductions and GPU kernels can
+produce different rounding. Cosine scheduling uses a fixed
+`scheduler_period` so extending a run does not change its earlier schedule.
+Opt-in batch profiling synchronizes GPU phases and is for diagnosis.
+
+## Iterative learning and experiment reports
+
+Game generation and teacher analysis are separate stages with SQLite
+transactions for each completed game or annotation batch. Stored trajectories
+include the actual moves, players, opening, turn history and game outcome.
+Position selection can include captures, checks, promotions, endgames,
+repetition, score swings, systematic samples and shallow-search
+disagreements. Annotation consumes the saved trajectory and stores the
+teacher's White-relative score, optional mate distance, PV move, binary
+identity and limits. It keeps game results separate from regression labels.
+
+The overlay keeps only novel placements assigned to the reference training
+partition and scans the original bitboards in bounded batches to exclude
+duplicates. It references the original validation and test shards and an
+optional prefix of the original training shards. Keep those original files
+at the recorded paths. A full reference scan takes time on the full dataset.
+The overlay adds new bitboard-Parquet shards only. The acceptance step uses
+preconfigured tournament points and a minimum number of completed games.
+`decision.json` identifies the selected checkpoint while keeping the
+reference checkpoint intact.
+
+The experiment runner measures CPU inference in isolation before optional
+parallel tournaments. Reports include paired game results, named
+terminations, PGNs, effective configs, checkpoint hashes, validation metrics
+when recorded and common test metrics when requested. An Elo estimate is
+shown only for at least 30 distinct opening pairs without unfinished games
+and with finite bootstrap bounds. Determine playing strength with a larger
+suite than the supplied pilot.

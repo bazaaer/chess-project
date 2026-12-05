@@ -19,6 +19,7 @@ from shutil import copyfile
 import chess
 import chess.engine
 import chess.pgn
+import torch
 
 from fiveaichess.config import InferenceConfig, load_config, save_config, tomllib
 from scripts.benchmark_engine import load_openings, play_pair, search, summarize
@@ -140,7 +141,8 @@ def run(plan, output, overrides=None):
     validate_keys(options, ("training", "engine", "openings", "seed", "calls", "depth", "movetime_ms",
                             "max_plies", "stockfish", "stockfish_options", "nodes", "repeats",
                             "workers", "discover", "discovery_config", "heldout_config",
-                            "skip_missing", "continue_on_error", "adjudicate_claims", "ablation_reference"), "experiment")
+                            "skip_missing", "continue_on_error", "adjudicate_claims", "ablation_reference",
+                            "tournaments", "skip_completed"), "experiment")
     training = named_rows(options.get("training", []), ("config",), "training")
     engines = named_rows(options.get("engine", []), ("config", "training", "checkpoint"), "engine")
     if set(engines) & {"material", "stockfish"}:
@@ -155,7 +157,7 @@ def run(plan, output, overrides=None):
     if any(type(value) is not int or (key not in ("seed", "nodes") and value < 1) or (key == "nodes" and value < 0)
            for key, value in settings.items()):
         raise ValueError("Expected integer seed and positive benchmark limits")
-    for key in ("skip_missing", "continue_on_error", "adjudicate_claims", "ablation_reference"):
+    for key in ("skip_missing", "continue_on_error", "adjudicate_claims", "tournaments", "skip_completed"):
         if key in options and type(options[key]) is not bool:
             raise ValueError(f"{key} must be a boolean")
     for key in ("discovery_config", "heldout_config"):
@@ -219,6 +221,8 @@ def run(plan, output, overrides=None):
                 raise ValueError(f"{name} is reserved for an ablation")
             variants[name] = replace(config, **(defaults | changes))
 
+    if settings["movetime_ms"] > 1000 * min(config.time_budget_seconds for config in variants.values()):
+        raise ValueError("movetime_ms exceeds an engine's configured hard time budget")
     output.mkdir(parents=True, exist_ok=True)
     snapshot = output / "experiment.toml"
     if snapshot.exists() and snapshot.read_bytes() != plan.read_bytes():
@@ -240,8 +244,11 @@ def run(plan, output, overrides=None):
         checkpoint = checkpoints[name]
         config = replace(config, output=checkpoint)
         try:
-            report["training"][name] = train(config, resume=progress_path(checkpoint).is_file(),
-                                             keep_progress=True)
+            progress = progress_path(checkpoint)
+            report["training"][name] = train(
+                config, resume=progress.is_file(), keep_progress=True,
+                skip_completed=options.get("skip_completed", True),
+            )
         except Exception as exc:
             if not options.get("continue_on_error", False):
                 raise
@@ -274,6 +281,10 @@ def run(plan, output, overrides=None):
                                        "sha256": file_hash(config.checkpoint_path),
                                        "bytes": config.checkpoint_path.stat().st_size,
                                        "parameters": sum(p.numel() for p in utility.model.parameters())}
+            raw = torch.load(config.checkpoint_path, map_location="cpu", weights_only=True)
+            if raw.get("validation_metrics"):
+                report["engines"][name]["validation"] = raw["validation_metrics"]
+            del raw
             if heldout is not None:
                 report["engines"][name]["test"] = evaluate_test(heldout, config.checkpoint_path)
         else:
@@ -301,7 +312,7 @@ def run(plan, output, overrides=None):
                 name: summarize([search(agent, board, limit, state)[1] for board in openings])
                 for name, (agent, state) in agents.items()
             }
-        pairs = list(combinations(agents, 2))
+        pairs = list(combinations(agents, 2)) if options.get("tournaments", True) else []
         if settings["workers"] == 1:
             for mode, limit in limits.items():
                 report["matches"][mode] = [

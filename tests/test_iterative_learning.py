@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 
 from fiveaichess.neural.dataset import PositionBatches, preprocess, split_for
 from fiveaichess.neural.iterative_data import placement_bytes, prepare
-from scripts.learn_from_play import annotate_batch, board_record, run_stage, setup_db
+from scripts.learn_from_play import annotate_batch, board_record, promotion_decision, run_stage, setup_db
 
 
 class LearningTests(unittest.TestCase):
@@ -96,3 +96,11 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(manifest["rows"], {"train": 2, "validation": 1, "test": 1})
             self.assertEqual(manifest["overlay"]["rejected"], {"heldout_partition": 1, "already_in_reference": 1})
             self.assertEqual(len(list(PositionBatches(output, manifest, "train", None, 4))), 2)
+
+    def test_promotion_uses_completed_color_pairs(self):
+        criteria = {"minimum_finished": 2, "minimum_score": 0.55}
+        white = {"opening": 0, "white": "candidate", "result": "1-0"}
+        black = {"opening": 0, "white": "reference", "result": "*"}
+        self.assertEqual(promotion_decision([white, black], criteria), (False, 0, None))
+        self.assertEqual(promotion_decision([white, dict(black, result="1-0")], criteria), (False, 2, 50))
+        self.assertEqual(promotion_decision([white, dict(black, result="0-1")], criteria), (True, 2, 100))

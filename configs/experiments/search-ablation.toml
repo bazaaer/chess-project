@@ -1,0 +1,11 @@
+ablation_reference = "reference"
+tournaments = false
+depth = 4
+movetime_ms = 100
+nodes = 3000
+calls = 3000
+
+[[engine]]
+name = "reference"
+checkpoint = "data/experiments/full-mlp-128-32.pt"
+config = "configs/experiments/search-optimized.toml"

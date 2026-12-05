@@ -389,3 +389,69 @@ a flattened `report.csv`, the effective inference TOMLs and the input plan
 snapshot. For the standalone trainer, add `--save-progress` on the first
 run, then add `--resume` to continue from its adjacent `.pt.progress`
 file. Use `--epochs` to extend its epoch limit if desired.
+
+## 10. Run the follow-up workflows in a separate checkout
+
+Use a separate worktree and virtual environment on the training VM. Point the
+TOML paths at existing models, original Parquet shards and a Stockfish binary.
+Keep output paths under the new worktree or a separate experiment directory.
+
+```bash
+git fetch origin alec/search-optimization
+git worktree add --detach ../capri-search-run FETCH_HEAD
+cd ../capri-search-run
+uv venv
+uv pip install --python .venv/bin/python --torch-backend auto -e '.[training]'
+make verify native
+make test ARGS='-p test_search_optimization.py'
+make integration
+```
+
+For search ablations, all available overnight models and native inference:
+
+```bash
+make experiments ARGS='configs/experiments/search-ablation.toml data/ablation'
+make experiments ARGS='configs/experiments/overnight-comparison.toml data/comparison'
+make inference ARGS='data/experiments/full-mlp-128-32.pt data/native-bench --native-library data/inference/libcapri.so --depth 3 --movetime-ms 100'
+make report ARGS='data/comparison/report.json'
+```
+
+Set `workers` in the plan or use `--workers` to parallelize independent
+matchups. For backend comparisons, give two or more `[[engine]]` variants the
+same checkpoint and different inference TOMLs. Discovery globs skip absent
+models with an explicit reason. A fixed depth can still be interrupted by
+the engine safety deadline. Keep `adjudicate_claims` fixed across a comparison
+and inspect the termination histogram before interpreting draw rates.
+Set `search_instrumentation = true` in an inference config to collect timer
+and cutoff telemetry during benchmark searches.
+
+Warm start a new experiment, or resume its interrupted training:
+
+```bash
+make train ARGS='--config configs/experiments/warm-training.toml --data-dir data/capri-bitboards-full --warm-start data/experiments/full-mlp-128-32.pt --output data/experiments/warm-128-32.pt'
+make train ARGS='--config data/experiments/warm-128-32.pt.toml --resume'
+make evaluate ARGS='--config configs/experiments/full-heldout.toml --test-checkpoint data/experiments/warm-128-32.pt'
+```
+
+During a first-epoch interruption, use the same original command with
+`--resume` once an epoch recovery file exists. With no completed epochs,
+restart with the original command. The first successful run of each stage
+leaves its recovery data in the selected output location.
+
+Run learning in separate stages to inspect outputs, or run the entire cycle:
+
+```bash
+make self-play ARGS='configs/experiments/teacher-learning.toml data/learn-01'
+make annotate ARGS='configs/experiments/teacher-learning.toml data/learn-01'
+make dataset ARGS='configs/experiments/teacher-learning.toml data/learn-01'
+make learn ARGS='configs/experiments/teacher-learning.toml data/learn-01'
+make report ARGS='data/learn-01/comparison/report.json'
+```
+
+The `learn` target reuses completed games, annotations and dataset output.
+It warm-starts or resumes the candidate and runs the acceptance tournament.
+The generation and comparison opening suites are separate. Use a season of
+distinct, balanced openings and more games for a strength decision. Set a
+workspace storage budget and leave room for atomic staging. SQLite can
+temporarily allocate a rollback journal. The Parquet overlay reads the
+existing reference dataset in place.

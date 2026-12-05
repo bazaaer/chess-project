@@ -123,11 +123,39 @@ class ExperimentTests(unittest.TestCase):
             plan = path / "plan.toml"
             plan.write_text(
                 "calls = 1\ndepth = 1\nmovetime_ms = 1\nnodes = 3\nmax_plies = 1\n"
+                "ablation_reference = 'material'\ntournaments = false\n"
                 "discover = ['missing/*.pt']\n[[engine]]\nname = 'absent'\ncheckpoint = 'missing.pt'\n"
                 "[[engine]]\nname = 'material-copy'\n", encoding="utf-8",
             )
             report = run(plan, path / "report")
             self.assertEqual(set(report["matches"]), {"depth", "time", "nodes"})
+            self.assertIn("ablation-combined", report["search"]["nodes"])
+            self.assertFalse(report["matches"]["nodes"])
             self.assertIn("absent", report["skipped"])
             self.assertIn("missing/*.pt", report["skipped"])
             self.assertTrue((path / "report/games.pgn").is_file())
+
+    def test_interruption_after_latest_recovers_best(self):
+        from scripts.train_neural_model import progress_path
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            content = f"fen,score_cp_white\n{chess.STARTING_FEN},60\n"
+            for split in ("train", "validation"):
+                (path / f"{split}.csv").write_text(content, encoding="utf-8")
+            config = TrainingConfig(data_dir=path, epochs=1, threads=1)
+
+            def stop_before_best(state, destination):
+                if destination == config.checkpoint_path:
+                    raise KeyboardInterrupt
+                save_progress(state, destination)
+
+            with patch("scripts.train_neural_model.save_progress", side_effect=stop_before_best):
+                with self.assertRaises(KeyboardInterrupt):
+                    train(config, verbose=False)
+            self.assertTrue(progress_path(config.checkpoint_path).is_file())
+            self.assertFalse(config.checkpoint_path.exists())
+            self.assertTrue(config.checkpoint_path.with_suffix(".pt.toml").is_file())
+            result = train(config, verbose=False, resume=True, skip_completed=True)
+            self.assertTrue(config.checkpoint_path.is_file())
+            self.assertEqual(len(result["epochs"]), 1)

@@ -26,14 +26,34 @@ def relative_shard(original, output, shard):
     return {**shard, "file": os.path.relpath(original / shard["file"], output)}
 
 
+def placement_filter_indices(rows):
+    digest = np.full(len(rows), 14695981039346656037, dtype=np.uint64)
+    for index in range(rows.shape[1]):
+        digest ^= rows[:, index]
+        digest *= np.uint64(1099511628211)
+    # A hit is only a prefilter. The SQLite primary key confirms the full placement.
+    mask = (1 << 20) - 1
+    return digest & mask, (digest >> 32) & mask
+
+
 def exclude_reference(db, original, manifest):
-    # Scan reference bitboards in bounded batches. SQLite holds only candidates.
+    # A fixed-size prefilter avoids per-row SQLite lookups on a large reference.
+    # SQLite holds the exact candidate placements, never the reference dataset.
+    bloom = np.zeros(1 << 20, dtype=np.bool_)
+    candidates = db.execute("SELECT placement FROM eligible")
+    while chunk := list(islice(candidates, 8192)):
+        rows = np.frombuffer(b"".join(row[0] for row in chunk), dtype="<u8").reshape(-1, 12)
+        left, right = placement_filter_indices(rows)
+        bloom[left] = True
+        bloom[right] = True
     for split in ("train", "validation", "test"):
         for shard in manifest["shards"][split]:
             with pq.ParquetFile(original / shard["file"]) as parquet:
                 for batch in parquet.iter_batches(columns=BIT_COLUMNS, batch_size=8192, use_threads=False):
                     rows = np.column_stack([column.to_numpy() for column in batch.columns]).astype("<u8", copy=False)
-                    db.executemany("DELETE FROM eligible WHERE placement = ?", ((row.tobytes(),) for row in rows))
+                    left, right = placement_filter_indices(rows)
+                    possible = rows[bloom[left] & bloom[right]]
+                    db.executemany("DELETE FROM eligible WHERE placement = ?", ((row.tobytes(),) for row in possible))
             if not db.execute("SELECT EXISTS(SELECT 1 FROM eligible)").fetchone()[0]:
                 return
 

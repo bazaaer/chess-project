@@ -1,0 +1,5 @@
+data_dir = "data/capri-bitboards-full"
+test_samples = 100000
+device = "cpu"
+batch_size = 4096
+threads = 2

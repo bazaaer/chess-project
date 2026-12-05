@@ -1,0 +1,53 @@
+storage_bytes = 536870912
+
+[first]
+name = "Capri"
+checkpoint = "data/experiments/full-mlp-128-32.pt"
+config = "configs/experiments/search-optimized.toml"
+
+[second]
+name = "Material"
+
+[games]
+openings = "configs/experiments/openings-generation.fen"
+workers = 2
+repeats = 2
+seed = 42
+nodes = 2000
+max_plies = 120
+opening_plies = 3
+exploration = 0.05
+
+[selection]
+tactical = true
+endgame_pieces = 10
+repetition = true
+sample_every = 8
+swing_cp = 100
+shallow_nodes = 150
+
+[teacher]
+executable = "/usr/games/stockfish"
+depth = 12
+workers = 2
+threads = 1
+hash_mib = 16
+batch_size = 32
+
+[dataset]
+original = "data/capri-bitboards-full"
+original_samples = 100000
+batch_size = 4096
+
+[candidate]
+reference = "data/experiments/full-mlp-128-32.pt"
+training_config = "configs/experiments/warm-training.toml"
+inference_config = "configs/experiments/search-optimized.toml"
+movetime_ms = 100
+max_plies = 160
+repeats = 4
+openings = "configs/experiments/openings-study.fen"
+
+[acceptance]
+minimum_finished = 30
+minimum_score = 0.55

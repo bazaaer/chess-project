@@ -1,0 +1,27 @@
+discover = [
+    "data/experiments/overnight-*.pt",
+    "data/experiments/warm-*.pt",
+    "data/experiments/selfplay-*.pt",
+]
+discovery_config = "configs/experiments/search-optimized.toml"
+heldout_config = "configs/experiments/full-heldout.toml"
+stockfish = "/usr/games/stockfish"
+skip_missing = true
+calls = 5000
+depth = 4
+movetime_ms = 100
+nodes = 3000
+max_plies = 160
+workers = 1
+repeats = 2
+openings = "configs/experiments/openings-study.fen"
+
+[stockfish_options]
+Threads = 1
+Hash = 16
+"Skill Level" = 5
+
+[[engine]]
+name = "reference"
+checkpoint = "data/experiments/full-mlp-128-32.pt"
+config = "configs/experiments/search-optimized.toml"

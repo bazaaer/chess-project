@@ -80,6 +80,8 @@ class NativeIncrementalInference(NativeBitboardInference):
     def __init__(self, model, library, use_avx2):
         super().__init__(model, library)
         self.avx2 = int(self.avx2 and use_avx2)
+        if not hasattr(self.library, "capri_acc_new"):
+            raise ValueError(f"{library} predates native incremental inference. Rebuild it with make native.")
         board_types = self.predict_bitboards.argtypes[:9]
         self.create = self.library.capri_acc_new
         self.create.argtypes = [c.POINTER(c.c_float)] * 2 + [c.c_int] * 2 + board_types

@@ -352,6 +352,21 @@ def dataset(db, options, output, budget):
     )
 
 
+def promotion_decision(games, criteria):
+    pairs = {}
+    for game in games:
+        pairs.setdefault(game["opening"], []).append(game)
+    complete = [game for pair in pairs.values() if len(pair) == 2 and
+                all(game["result"] != "*" for game in pair) for game in pair]
+    finished = len(complete)
+    points = sum(0.5 if game["result"] == "1/2-1/2" else
+                 (game["result"] == "1-0") == (game["white"] == "candidate") for game in complete)
+    score = 100 * points / finished if finished else None
+    accepted = (finished >= integer(criteria, "minimum_finished", 30, 2) and score is not None
+                and score >= 100 * proportion(criteria, "minimum_score", 0.55))
+    return accepted, finished, score
+
+
 def learn(options, output, manifest, budget):
     settings = options.get("candidate", {})
     validate_keys(settings, ("training_config", "reference", "inference_config",
@@ -383,12 +398,8 @@ def learn(options, output, manifest, budget):
     criteria = options.get("acceptance", {})
     validate_keys(criteria, ("minimum_finished", "minimum_score"), "acceptance")
     match = next(pair for pair in report["matches"]["time"] if pair["variants"] == ["reference", "candidate"])
-    counts = match["outcomes"]["candidate"]
-    finished = match["game_count"] - counts["unfinished"]
-    score = match["finished_score_percentage"]["candidate"]
-    accepted = (finished >= integer(criteria, "minimum_finished", 30, 2) and score is not None
-                and score >= 100 * proportion(criteria, "minimum_score", 0.55))
-    result = {"accepted": accepted, "checkpoint": str(candidate), "finished_games": finished,
+    accepted, finished, score = promotion_decision(match["games"], criteria)
+    result = {"accepted": accepted, "checkpoint": str(candidate), "finished_paired_games": finished,
               "selected_checkpoint": str(candidate) if accepted else settings["reference"],
               "score_percentage": score, "criteria": criteria, "reference": settings["reference"]}
     staging = output / "decision.json.tmp"
