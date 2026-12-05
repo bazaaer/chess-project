@@ -9,7 +9,7 @@ from fiveaichess.agents.agent import Agent
 from fiveaichess.agents.move_ordering import MoveOrdering
 from fiveaichess.config import InferenceConfig
 from fiveaichess.agents.transpositions import (
-    Entry, PositionKeys, TranspositionTable, search_score, stored_score,
+    Entry, PositionKeys, TranspositionTable, stored_score, usable_bound,
 )
 
 
@@ -91,15 +91,14 @@ class capri(Agent):
 
         config = self.search_config
         keys = PositionKeys(board) if config.transposition_table or config.tt_move_ordering else None
-        table = TranspositionTable(config.tt_entries) if keys is not None else None
+        table = TranspositionTable(config.tt_entries, config.tt_memory_mib) if keys is not None else None
         ordering = MoveOrdering(config)
-        tt_hits = 0
         qnodes = 0
 
         def minimax(
             depth: int, alpha: float, beta: float, ply: int
         ) -> tuple[float, chess.Move | None]:
-            nonlocal nodes, tt_hits, qnodes
+            nonlocal nodes, qnodes
             if monotonic() >= deadline:
                 raise SearchLimitReached("time_limit")
             if nodes >= node_limit:
@@ -139,13 +138,13 @@ class capri(Agent):
                         return best_score, None
                     moves = (move for move in moves if move.promotion or board.is_capture(move))
             else:
-                entry = table.get(keys.key) if table is not None else None
-                if (config.transposition_table and entry is not None and entry.depth >= depth
-                        and entry.context == keys.context and entry.halfmove == board.halfmove_clock):
-                    value = search_score(entry.score, ply)
-                    if (entry.bound == "exact" or (entry.bound == "lower" and value >= beta)
-                            or (entry.bound == "upper" and value <= alpha)):
-                        tt_hits += 1
+                entry = table.get(keys.key, keys.signature()) if table is not None else None
+                if config.transposition_table and entry is not None:
+                    value = usable_bound(entry, keys.context, board.halfmove_clock,
+                                         depth, ply, alpha, beta)
+                    if value is not None:
+                        table.useful += 1
+                        table.cutoffs += entry.bound != "exact"
                         return value, entry.move
 
             tt_move = entry.move if config.tt_move_ordering and entry is not None else None
@@ -181,7 +180,8 @@ class capri(Agent):
                 bound = ("upper" if best_score <= original_alpha
                          else "lower" if best_score >= original_beta else "exact")
                 table.store(Entry(keys.key, keys.context, board.halfmove_clock, depth,
-                                  stored_score(best_score, ply), bound, selected_move))
+                                  stored_score(best_score, ply), bound, selected_move,
+                                  keys.signature(), table.generation))
             return best_score, selected_move
 
         previous_score = None
@@ -192,6 +192,8 @@ class capri(Agent):
         reason = "depth_limit"
         events = [] if self.telemetry is not None else None
         while depth <= depth_limit:
+            if table is not None:
+                table.generation = depth
             try:
                 score, move = minimax(depth, -inf, inf, 0)
             except SearchLimitReached as limit:
@@ -223,7 +225,8 @@ class capri(Agent):
                 events.append({
                     "event": "iteration", "depth": depth, "best_move": best_move.uci(),
                     "score_cp_white": score, "score_change_cp": score_change,
-                    "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits, "qnodes": qnodes,
+                    "stable_transitions": stable_transitions, "nodes": nodes, "qnodes": qnodes,
+                    **(table.diagnostics() if table is not None else {"tt_hits": 0}),
                     "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
                     "reason": None,
                 })
@@ -240,7 +243,8 @@ class capri(Agent):
             events.append({
                 "event": "stop", "depth": completed_depth, "best_move": best_move.uci(),
                 "score_cp_white": previous_score, "score_change_cp": score_change,
-                "stable_transitions": stable_transitions, "nodes": nodes, "tt_hits": tt_hits, "qnodes": qnodes,
+                "stable_transitions": stable_transitions, "nodes": nodes, "qnodes": qnodes,
+                    **(table.diagnostics() if table is not None else {"tt_hits": 0}),
                 "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
                 "reason": reason,
             })

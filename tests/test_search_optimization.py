@@ -9,7 +9,7 @@ import chess
 from fiveaichess.agents.capri import capri
 from fiveaichess.agents.move_ordering import MoveOrdering
 from fiveaichess.agents.transpositions import (
-    Entry, PositionKeys, TranspositionTable, search_score, stored_score, zobrist,
+    Entry, PositionKeys, TranspositionTable, search_score, stored_score, usable_bound, zobrist,
 )
 from fiveaichess.config import InferenceConfig
 from fiveaichess.utilities.material_utility import MaterialUtility
@@ -70,6 +70,23 @@ class SearchOptimizationTests(unittest.TestCase):
         self.assertEqual(table.get(history.key).halfmove, 4)
         self.assertEqual(search_score(stored_score(99_995, 4), 2), 99_997)
         self.assertEqual(search_score(stored_score(-99_995, 4), 2), -99_997)
+
+    def test_tt_bounds_collisions_aging_and_memory(self):
+        table = TranspositionTable(2048, memory_mib=1)
+        self.assertEqual(len(table.entries), 1024)
+        entry = Entry(1, 2, 4, 3, 25, "lower", chess.Move.null(), (1,), 1)
+        table.store(entry)
+        self.assertIsNone(table.get(1, (2,)))
+        self.assertEqual(usable_bound(entry, 2, 4, 3, 0, -100, 25), 25)
+        self.assertIsNone(usable_bound(entry, 2, 4, 3, 0, -100, 26))
+        self.assertIsNone(usable_bound(entry, 3, 4, 3, 0, -100, 25))
+        self.assertIsNone(usable_bound(entry, 2, 5, 3, 0, -100, 25))
+        collision = replace(entry, key=1025, depth=2)
+        table.store(collision)
+        self.assertEqual(table.get(1), entry)
+        table.store(replace(collision, generation=2))
+        self.assertIsNone(table.get(1))
+        self.assertEqual(table.diagnostics()["tt_replacements"], 1)
 
     def test_transposition_reuse_preserves_score_and_reduces_nodes(self):
         board = chess.Board()

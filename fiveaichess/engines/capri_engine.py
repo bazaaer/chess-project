@@ -62,6 +62,7 @@ def main() -> None:
     parser.add_argument("--quiescence-depth", type=int)
     parser.add_argument("--transposition-table", action=argparse.BooleanOptionalAction)
     parser.add_argument("--tt-move-ordering", action=argparse.BooleanOptionalAction)
+    parser.add_argument("--tt-memory-mib", type=int)
     parser.add_argument("--tt-entries", type=int)
     parser.add_argument("--search-debug", action=argparse.BooleanOptionalAction,
                         help="Log completed depths to stderr")

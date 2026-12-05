@@ -138,6 +138,7 @@ class InferenceConfig:
     quiescence_depth: int = 6
     transposition_table: bool = False
     tt_entries: int = 65536
+    tt_memory_mib: int | None = None
     tt_move_ordering: bool = False
     mvv_lva: bool = False
     killer_moves: bool = False
@@ -155,6 +156,8 @@ class InferenceConfig:
         bounds("cpu_threads", self.cpu_threads, 1)
         bounds("quiescence_depth", self.quiescence_depth, 0, 32)
         bounds("tt_entries", self.tt_entries, 1, 4_194_304)
+        if self.tt_memory_mib is not None:
+            bounds("tt_memory_mib", self.tt_memory_mib, 1, 4096)
         if not isfinite(self.time_budget_seconds) or self.time_budget_seconds <= 0:
             raise ValueError("time_budget_seconds must be finite and positive")
         if not isfinite(self.soft_time_fraction) or not 0 < self.soft_time_fraction <= 1:

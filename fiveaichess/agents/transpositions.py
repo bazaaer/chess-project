@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from random import Random
+from sys import getsizeof
 
 import chess
 
@@ -13,6 +14,7 @@ CASTLING = tuple(_rng.getrandbits(64) for _ in range(64))
 EN_PASSANT = tuple(_rng.getrandbits(64) for _ in range(8)) + (0,)
 WHITE_TO_MOVE = _rng.getrandbits(64)
 MATE_THRESHOLD = 90_000
+ENTRY_BUDGET_BYTES = 1024
 
 
 def metadata(board):
@@ -77,6 +79,9 @@ class PositionKeys:
         self.stack.append((self.key, self.pieces, self.rights, self.ep, self.context))
         self.key, self.pieces, self.rights, self.ep, self.context = key, pieces, rights, ep, context
 
+    def signature(self):
+        return self.pieces, self.rights, self.ep
+
     def restore(self):
         self.key, self.pieces, self.rights, self.ep, self.context = self.stack.pop()
 
@@ -93,7 +98,7 @@ def search_score(score, ply):
     return stored_score(score, -ply)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     key: int
     context: int
@@ -101,20 +106,57 @@ class Entry:
     depth: int
     score: float
     bound: str
-    move: chess.Move
+    move: chess.Move | None
+    position: tuple | None = None
+    generation: int = 0
 
 
 class TranspositionTable:
-    def __init__(self, entries):
+    def __init__(self, entries, memory_mib=None):
+        if memory_mib is not None:
+            entries = min(entries, memory_mib * 1024**2 // ENTRY_BUDGET_BYTES)
         self.entries = [None] * entries
+        self.generation = 0
+        self.probes = self.hits = self.useful = self.cutoffs = self.replacements = 0
+        self.collisions = self.filled = 0
 
-    def get(self, key):
+    def get(self, key, position=None):
+        self.probes += 1
         entry = self.entries[key % len(self.entries)]
-        return entry if entry is not None and entry.key == key else None
+        if entry is None or entry.key != key:
+            return None
+        if position is not None and entry.position != position:
+            self.collisions += 1
+            return None
+        self.hits += 1
+        return entry
 
     def store(self, entry):
         slot = entry.key % len(self.entries)
         previous = self.entries[slot]
-        if (previous is None or previous.key != entry.key or previous.context != entry.context
-                or previous.halfmove != entry.halfmove or previous.depth <= entry.depth):
-            self.entries[slot] = entry
+        if previous is None:
+            self.filled += 1
+        elif previous.depth > entry.depth and previous.generation == entry.generation:
+            return
+        else:
+            self.replacements += 1
+        self.entries[slot] = entry
+
+    def diagnostics(self):
+        return {
+            "tt_probes": self.probes, "tt_position_hits": self.hits,
+            "tt_hits": self.useful, "tt_cutoffs": self.cutoffs,
+            "tt_collisions": self.collisions, "tt_replacements": self.replacements,
+            "tt_capacity": len(self.entries), "tt_filled": self.filled,
+            "tt_memory_estimate_bytes": getsizeof(self.entries) + self.filled * (ENTRY_BUDGET_BYTES - 8),
+        }
+
+
+def usable_bound(entry, context, clock, depth, ply, alpha, beta):
+    if entry.depth < depth or entry.context != context or entry.halfmove != clock:
+        return None
+    value = search_score(entry.score, ply)
+    if (entry.bound == "exact" or (entry.bound == "lower" and value >= beta)
+            or (entry.bound == "upper" and value <= alpha)):
+        return value
+    return None

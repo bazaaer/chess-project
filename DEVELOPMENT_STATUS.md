@@ -6,7 +6,7 @@ training checkout and its running experiments separate.
 
 - Stage 0 complete. Existing search, native inference, epoch recovery and the
   tournament runner are the starting point for the follow-up stages.
-- Next: TT diagnostics, search instrumentation, bounded quiescence, native
+- Stage 1 complete. TT bounds, verified positions, aging, memory budget and statistics are covered by focused tests. Next: move ordering and draw instrumentation.
   incremental inference, checkpoint continuation and experiment automation.
 - GPU VM and overnight checkpoints are external. Use lightweight fixtures here.
 - Baseline verification exposed non-bitwise threaded FP32 reductions. The exact CPU resume test uses one thread.
