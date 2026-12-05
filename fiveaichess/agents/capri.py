@@ -1,7 +1,7 @@
 from collections.abc import Callable
 import logging
 from math import inf
-from time import monotonic
+from time import monotonic, perf_counter
 
 import chess
 
@@ -87,23 +87,57 @@ class capri(Agent):
         evaluator = start_search(board) if start_search else None
         push = evaluator.push if evaluator else board.push
         pop = evaluator.pop if evaluator else board.pop
-        evaluate = evaluator.evaluate if evaluator else self.utility.board_value
+        static_evaluation = evaluator.evaluate if evaluator else self.utility.board_value
 
         config = self.search_config
         keys = PositionKeys(board) if config.transposition_table or config.tt_move_ordering else None
         table = TranspositionTable(config.tt_entries, config.tt_memory_mib) if keys is not None else None
         ordering = MoveOrdering(config)
         qnodes = 0
+        detailed = config.search_instrumentation and self.telemetry is not None
+        track_pv = config.pv_ordering or self.telemetry is not None
+        lines = {}
+        previous_pv = ()
+        evaluations = beta_cutoffs = first_move_cutoffs = 0
+        evaluation_seconds = ordering_seconds = 0.0
+
+        def evaluate(position):
+            nonlocal evaluations, evaluation_seconds
+            if not detailed:
+                return static_evaluation(position)
+            began = perf_counter()
+            score = static_evaluation(position)
+            evaluation_seconds += perf_counter() - began
+            evaluations += 1
+            return score
+
+        evaluate_leaf = evaluate if detailed else static_evaluation
+
+        def details(elapsed, completed):
+            result = {"pv": [move.uci() for move in previous_pv],
+                      "main_nodes": nodes - qnodes,
+                      "nodes_per_second": nodes / elapsed if elapsed > 0 else None,
+                      "effective_branching_factor": (nodes - qnodes) ** (1 / completed)
+                      if completed else None}
+            if detailed:
+                result.update(evaluations=evaluations,
+                              neural_evaluations=evaluations if hasattr(self.utility, "model") else 0,
+                              beta_cutoffs=beta_cutoffs, first_move_cutoffs=first_move_cutoffs,
+                              evaluation_seconds=evaluation_seconds, ordering_seconds=ordering_seconds,
+                              search_seconds=elapsed)
+            return result
 
         def minimax(
-            depth: int, alpha: float, beta: float, ply: int
+            depth: int, alpha: float, beta: float, ply: int, follow_pv: bool = False
         ) -> tuple[float, chess.Move | None]:
-            nonlocal nodes, qnodes
+            nonlocal nodes, qnodes, beta_cutoffs, first_move_cutoffs, ordering_seconds
             if monotonic() >= deadline:
                 raise SearchLimitReached("time_limit")
             if nodes >= node_limit:
                 raise SearchLimitReached("node_limit")
             nodes += 1
+            if track_pv:
+                lines[ply] = ()
 
             moves = board.legal_moves
             if not moves:
@@ -120,14 +154,29 @@ class capri(Agent):
             maximizing = board.turn == chess.WHITE
             quiescing = depth <= 0
             best_score = -inf if maximizing else inf
+            claim = config.claim_draws and board.halfmove_clock >= 7 and board.can_claim_draw()
+            if claim:
+                best_score = 0
+                if maximizing:
+                    alpha = max(alpha, 0)
+                else:
+                    beta = min(beta, 0)
+                if alpha >= beta:
+                    return 0, None
+
             entry = None
             original_alpha, original_beta = alpha, beta
             if quiescing:
-                if not config.quiescence:
-                    return evaluate(board), None
+                in_check = config.quiescence and board.is_check()
+                if not in_check:
+                    stand_pat = evaluate_leaf(board)
+                    if claim:
+                        stand_pat = max(0, stand_pat) if maximizing else min(0, stand_pat)
+                    if not config.quiescence:
+                        return stand_pat, None
+                    best_score = stand_pat
                 qnodes += 1
-                if not board.is_check():
-                    best_score = evaluate(board)
+                if not in_check:
                     if depth <= -config.quiescence_depth:
                         return best_score, None
                     if maximizing:
@@ -138,41 +187,52 @@ class capri(Agent):
                         return best_score, None
                     moves = (move for move in moves if move.promotion or board.is_capture(move))
             else:
-                entry = table.get(keys.key, keys.signature()) if table is not None else None
+                entry = table.get(keys.key, keys.signature(board.turn)) if table is not None else None
                 if config.transposition_table and entry is not None:
                     value = usable_bound(entry, keys.context, board.halfmove_clock,
                                          depth, ply, alpha, beta)
                     if value is not None:
                         table.useful += 1
                         table.cutoffs += entry.bound != "exact"
+                        if track_pv and entry.move is not None:
+                            lines[ply] = (entry.move,)
                         return value, entry.move
 
             tt_move = entry.move if config.tt_move_ordering and entry is not None else None
-            ordered_moves = ordering.order(board, moves, ply, tt_move, best_move if ply == 0 else None)
+            pv_move = previous_pv[ply] if follow_pv and ply < len(previous_pv) else None
+            ordering_started = perf_counter() if detailed else 0
+            ordered_moves = ordering.order(board, moves, ply, tt_move,
+                                           best_move if ply == 0 else None, pv_move)
+            if detailed:
+                ordering_seconds += perf_counter() - ordering_started
             track_position = keys is not None and depth > 1
             selected_move = None
-            for move in ordered_moves:
+            for index, move in enumerate(ordered_moves):
                 push(move)
                 try:
                     if track_position:
                         keys.advance(board)
                     try:
-                        score, _ = minimax(depth - 1, alpha, beta, ply + 1)
+                        score, _ = minimax(depth - 1, alpha, beta, ply + 1, move == pv_move)
                     finally:
                         if track_position:
                             keys.restore()
                 finally:
                     pop()
 
+                improves = score > best_score if maximizing else score < best_score
+                if improves or (selected_move is None and claim and score == best_score):
+                    best_score, selected_move = score, move
+                    if track_pv:
+                        lines[ply] = (move, *lines[ply + 1])
                 if maximizing:
-                    if score > best_score:
-                        best_score, selected_move = score, move
                     alpha = max(alpha, best_score)
                 else:
-                    if score < best_score:
-                        best_score, selected_move = score, move
                     beta = min(beta, best_score)
                 if alpha >= beta:
+                    if detailed:
+                        beta_cutoffs += 1
+                        first_move_cutoffs += index == 0
                     if config.killer_moves or config.history_heuristic:
                         ordering.cutoff(board, move, ply, depth)
                     break
@@ -181,7 +241,7 @@ class capri(Agent):
                          else "lower" if best_score >= original_beta else "exact")
                 table.store(Entry(keys.key, keys.context, board.halfmove_clock, depth,
                                   stored_score(best_score, ply), bound, selected_move,
-                                  keys.signature(), table.generation))
+                                  keys.signature(board.turn), table.generation))
             return best_score, selected_move
 
         previous_score = None
@@ -195,7 +255,7 @@ class capri(Agent):
             if table is not None:
                 table.generation = depth
             try:
-                score, move = minimax(depth, -inf, inf, 0)
+                score, move = minimax(depth, -inf, inf, 0, config.pv_ordering)
             except SearchLimitReached as limit:
                 logger.debug("Depth %d interrupted by the hard time or node limit", depth)
                 reason = str(limit)
@@ -212,6 +272,7 @@ class capri(Agent):
             if events is not None:
                 score_change = None if previous_score is None else score - previous_score
             previous_score = score
+            previous_pv = lines.get(0, ())
             completed_depth = depth
             if move is not None:
                 best_move = move
@@ -228,7 +289,7 @@ class capri(Agent):
                     "stable_transitions": stable_transitions, "nodes": nodes, "qnodes": qnodes,
                     **(table.diagnostics() if table is not None else {"tt_hits": 0}),
                     "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
-                    "reason": None,
+                    "reason": None, **details(now - start, depth),
                 })
             if abs(score) >= self.MATE_SCORE - depth:
                 reason = "mate"
@@ -246,7 +307,7 @@ class capri(Agent):
                 "stable_transitions": stable_transitions, "nodes": nodes, "qnodes": qnodes,
                     **(table.diagnostics() if table is not None else {"tt_hits": 0}),
                 "elapsed_seconds": now - start, "remaining_seconds": max(0.0, deadline - now),
-                "reason": reason,
+                "reason": reason, **details(now - start, completed_depth),
             })
             position = self.describe_position(board)
             for event in events:

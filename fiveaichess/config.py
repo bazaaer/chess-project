@@ -140,6 +140,10 @@ class InferenceConfig:
     tt_entries: int = 65536
     tt_memory_mib: int | None = None
     tt_move_ordering: bool = False
+    pv_ordering: bool = False
+    promotion_ordering: bool = False
+    claim_draws: bool = False
+    search_instrumentation: bool = False
     mvv_lva: bool = False
     killer_moves: bool = False
     history_heuristic: bool = False

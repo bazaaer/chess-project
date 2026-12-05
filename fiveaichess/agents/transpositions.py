@@ -79,8 +79,8 @@ class PositionKeys:
         self.stack.append((self.key, self.pieces, self.rights, self.ep, self.context))
         self.key, self.pieces, self.rights, self.ep, self.context = key, pieces, rights, ep, context
 
-    def signature(self):
-        return self.pieces, self.rights, self.ep
+    def signature(self, turn):
+        return self.pieces, self.rights, self.ep, turn
 
     def restore(self):
         self.key, self.pieces, self.rights, self.ep, self.context = self.stack.pop()

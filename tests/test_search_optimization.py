@@ -96,6 +96,26 @@ class SearchOptimizationTests(unittest.TestCase):
         self.assertGreater(cached["tt_hits"], 0)
         self.assertLess(cached["nodes"], baseline["nodes"])
 
+    def test_claim_is_optional_and_pv_is_legal(self):
+        losing = chess.Board("4k3/8/8/8/8/8/8/R3K3 b - - 100 80")
+        _, before = search(losing, InferenceConfig(), depth=1)
+        _, after = search(losing, InferenceConfig(claim_draws=True), depth=1)
+        self.assertGreater(before["score_cp_white"], 0)
+        self.assertEqual(after["score_cp_white"], 0)
+        winning = losing.copy()
+        winning.turn = chess.WHITE
+        winning.set_piece_at(chess.A2, chess.Piece(chess.PAWN, chess.WHITE))
+        self.assertGreater(search(winning, InferenceConfig(claim_draws=True), depth=1)[1]
+                           ["score_cp_white"], 0)
+        board = chess.Board()
+        config = replace(OPTIMIZATIONS, pv_ordering=True, search_instrumentation=True)
+        _, result = search(board, config, depth=3)
+        self.assertTrue(result["pv"])
+        self.assertGreater(result["evaluations"], 0)
+        self.assertGreater(result["first_move_cutoffs"], 0)
+        for uci in result["pv"]:
+            board.push_uci(uci)
+
     def test_tactical_recapture_changes_horizon_move(self):
         board = chess.Board("4k3/8/8/3p4/4p3/8/4Q3/4K3 w - - 0 1")
         baseline, _ = search(board, InferenceConfig(), depth=1)

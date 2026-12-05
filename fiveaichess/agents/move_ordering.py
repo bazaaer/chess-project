@@ -21,19 +21,23 @@ class MoveOrdering:
         self.killers = {}
         self.history = {}
 
-    def order(self, board, moves, ply, tt_move, root_move):
+    def order(self, board, moves, ply, tt_move, root_move, pv_move=None):
         killers = self.killers.get(ply, ())
 
         def priority(move):
+            if move == pv_move:
+                return 6, 0
             if move == tt_move:
                 return 5, 0
             if move == root_move:
                 return 4, 0
             if move.promotion or board.is_capture(move):
-                return 3, capture_priority(board, move) if self.config.mvv_lva else 0
+                if self.config.mvv_lva:
+                    return 3, capture_priority(board, move)
+                return 3, PIECE_VALUE[move.promotion or 0] if self.config.promotion_ordering else 0
             if move in killers:
                 return 2, -killers.index(move)
-            return 1, self.history.get((board.turn, move), 0)
+            return 1, self.history.get((board.turn, move), 0) if self.history else 0
 
         return sorted(moves, key=priority, reverse=True)
 
