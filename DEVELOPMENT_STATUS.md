@@ -12,10 +12,16 @@ Keep the training checkout and running experiments separate.
 | 6–7 | Discovery, tournament and ablation automation, recoverable games, Stockfish annotations and a leakage-checked Parquet overlay. `2c8994d`, `dbc4285` |
 | 8 | Integrated CPU and Stockfish workflows, example plans and documentation. See branch tip. |
 
-Verification uses `make integration` (37 passed, two CUDA checks skipped). The existing small Lichess checkpoint
+Verification uses `make integration` (39 passed, two CUDA checks skipped). The existing small Lichess checkpoint
 completed the local fixed-depth, fixed-time and fixed-node tournament.
 The learning smoke run saved 4 games, 30 labeled placements and 29 novel
 teacher positions. Its candidate did not meet the minimum completed games.
+
+An expanded pilot used 12 openings and 216 games at depth 2, 25 ms and
+1,500 nodes. The combined search won 8 of 72 head-to-head games, lost 2,
+and reached the ply cap in 62. Keep the existing defaults until a deeper
+tournament on the full reference checkpoint. Local report:
+`data/search-smoke/strength/results/report.json`.
 
 The cloud AMD EPYC pilot measured about 10 µs for native incremental
 push/evaluate/pop versus about 41 µs for the Python incremental cycle.
