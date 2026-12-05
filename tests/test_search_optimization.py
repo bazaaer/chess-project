@@ -150,6 +150,26 @@ class SearchOptimizationTests(unittest.TestCase):
         self.assertEqual(board.fen(), chess.STARTING_FEN)
         self.assertFalse(board.move_stack)
 
+    def test_quiescence_budget_and_checked_leaves(self):
+        board = chess.Board("4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1")
+        events = []
+
+        class GuardedMaterial(MaterialUtility):
+            def board_value(self, position):
+                if position.is_check():
+                    raise AssertionError("stand pat in check")
+                return super().board_value(position)
+
+        config = InferenceConfig(quiescence=True, quiescence_depth=0)
+        agent = capri(GuardedMaterial(), 5, search_config=config, telemetry=events.append)
+        position = board.fen()
+        self.assertIn(agent.calculate_move(board, {"depth": 1}), board.legal_moves)
+        self.assertGreater(events[-1]["qnodes"], board.legal_moves.count())
+        self.assertEqual(board.fen(), position)
+        _, event = search(board, replace(config, quiescence_nodes=1), depth=2)
+        self.assertEqual((event["qnodes"], event["reason"]), (1, "quiescence_nodes"))
+        self.assertEqual(board.fen(), position)
+
     def test_ordering_changes_priority_and_preserves_fixed_depth_score(self):
         board = chess.Board()
         ordering = MoveOrdering(OPTIMIZATIONS)

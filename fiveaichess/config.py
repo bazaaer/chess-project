@@ -136,6 +136,8 @@ class InferenceConfig:
     stable_score_change_cp: int = 25
     quiescence: bool = False
     quiescence_depth: int = 6
+    quiescence_evasions: int = 8
+    quiescence_nodes: int = 0
     transposition_table: bool = False
     tt_entries: int = 65536
     tt_memory_mib: int | None = None
@@ -159,6 +161,8 @@ class InferenceConfig:
             raise ValueError("native_library is required for a native backend")
         bounds("cpu_threads", self.cpu_threads, 1)
         bounds("quiescence_depth", self.quiescence_depth, 0, 32)
+        bounds("quiescence_evasions", self.quiescence_evasions, 1, 32)
+        bounds("quiescence_nodes", self.quiescence_nodes, 0)
         bounds("tt_entries", self.tt_entries, 1, 4_194_304)
         if self.tt_memory_mib is not None:
             bounds("tt_memory_mib", self.tt_memory_mib, 1, 4096)

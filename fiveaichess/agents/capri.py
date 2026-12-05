@@ -135,6 +135,10 @@ class capri(Agent):
                 raise SearchLimitReached("time_limit")
             if nodes >= node_limit:
                 raise SearchLimitReached("node_limit")
+            if depth <= 0 and config.quiescence:
+                if config.quiescence_nodes and qnodes >= config.quiescence_nodes:
+                    raise SearchLimitReached("quiescence_nodes")
+                qnodes += 1
             nodes += 1
             if track_pv:
                 lines[ply] = ()
@@ -175,7 +179,9 @@ class capri(Agent):
                     if not config.quiescence:
                         return stand_pat, None
                     best_score = stand_pat
-                qnodes += 1
+                if in_check and depth <= -(config.quiescence_depth + config.quiescence_evasions):
+                    # An unfinished forcing line is not a static score or a mate.
+                    raise SearchLimitReached("quiescence_evasions")
                 if not in_check:
                     if depth <= -config.quiescence_depth:
                         return best_score, None
