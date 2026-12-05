@@ -8,7 +8,7 @@ import chess
 import torch
 
 from fiveaichess.config import TrainingConfig
-from scripts.run_experiments import run
+from scripts.run_experiments import available_cpus, run
 from scripts.train_neural_model import load_training_config, progress_path, save_progress, train
 
 
@@ -159,3 +159,11 @@ class ExperimentTests(unittest.TestCase):
             result = train(config, verbose=False, resume=True, skip_completed=True)
             self.assertTrue(config.checkpoint_path.is_file())
             self.assertEqual(len(result["epochs"]), 1)
+
+    def test_cpu_count_respects_container_quota(self):
+        with patch("scripts.run_experiments.os.sched_getaffinity", return_value=set(range(8)),
+                   create=True):
+            with patch("scripts.run_experiments.Path.read_text", return_value="200000 100000"):
+                self.assertEqual(available_cpus(), 2)
+            with patch("scripts.run_experiments.Path.read_text", return_value="max 100000"):
+                self.assertEqual(available_cpus(), 8)

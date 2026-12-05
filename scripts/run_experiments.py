@@ -93,6 +93,18 @@ def write_report(output, report):
     (output / "report.json.tmp").replace(output / "report.json")
 
 
+def available_cpus():
+    logical = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    logical = max(1, logical or 1)
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            logical = min(logical, max(1, int(quota) // int(period)))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    return logical
+
+
 def start_external(stack, executable, options):
     process = stack.enter_context(chess.engine.SimpleEngine.popen_uci(str(executable)))
     process.configure(options)
@@ -223,6 +235,20 @@ def run(plan, output, overrides=None):
 
     if settings["movetime_ms"] > 1000 * min(config.time_budget_seconds for config in variants.values()):
         raise ValueError("movetime_ms exceeds an engine's configured hard time budget")
+    stockfish = Path(options["stockfish"]).resolve() if "stockfish" in options else None
+    if stockfish and not stockfish.is_file() and options.get("skip_missing", True):
+        skipped["stockfish"] = f"missing {stockfish}"
+        stockfish = None
+    external = options.get("stockfish_options", {})
+    if not isinstance(external, dict) or type(external.get("Threads", 1)) is not int or external.get("Threads", 1) < 1:
+        raise ValueError("stockfish_options must be a table with a positive Threads setting")
+    stockfish_options = {"Threads": 1, "Hash": 16, **external}
+    cpu_budget = available_cpus()
+    max_threads = max([stockfish_options["Threads"] if stockfish else 1,
+                       *(config.cpu_threads for config in variants.values())])
+    benchmark_workers = settings["workers"] if options.get("tournaments", True) else 1
+    if benchmark_workers * max_threads > cpu_budget:
+        raise ValueError(f"{benchmark_workers} workers × {max_threads} threads exceeds {cpu_budget} CPUs")
     output.mkdir(parents=True, exist_ok=True)
     snapshot = output / "experiment.toml"
     if snapshot.exists() and snapshot.read_bytes() != plan.read_bytes():
@@ -235,7 +261,7 @@ def run(plan, output, overrides=None):
                      if line.startswith("model name")), None) if cpu.is_file() else platform.processor()
     report = {"plan": options, "settings": settings, "platform": platform.platform(),
               "git_commit": git.stdout.strip() if git.returncode == 0 else None,
-              "cpu": hardware, "available_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+              "cpu": hardware, "available_cpus": cpu_budget,
               "skipped": skipped,
               "openings": [{"fen": board.root().fen(), "moves": [m.uci() for m in board.move_stack]}
                            for board in openings],
@@ -290,14 +316,6 @@ def run(plan, output, overrides=None):
         else:
             report["inference"][name] = {"evaluation": timing(utility.board_value, boards, settings["calls"])}
 
-    stockfish = Path(options["stockfish"]).resolve() if "stockfish" in options else None
-    if stockfish and not stockfish.is_file() and options.get("skip_missing", True):
-        skipped["stockfish"] = f"missing {stockfish}"
-        stockfish = None
-    external = options.get("stockfish_options", {})
-    if not isinstance(external, dict) or type(external.get("Threads", 1)) is not int or external.get("Threads", 1) < 1:
-        raise ValueError("stockfish_options must be a table with a positive Threads setting")
-    stockfish_options = {"Threads": 1, "Hash": 16, **external}
     limits = {"depth": {"depth": settings["depth"]}, "time": {"movetime": settings["movetime_ms"]}}
     if settings["nodes"]:
         limits["nodes"] = {"nodes": settings["nodes"]}
@@ -313,17 +331,14 @@ def run(plan, output, overrides=None):
                 for name, (agent, state) in agents.items()
             }
         pairs = list(combinations(agents, 2)) if options.get("tournaments", True) else []
-        if settings["workers"] == 1:
+        if benchmark_workers == 1:
             for mode, limit in limits.items():
                 report["matches"][mode] = [
                     play_pair(*pair, agents, openings, limit, settings["max_plies"],
                               claim_draw=adjudicate, record_moves=True) for pair in pairs
                 ]
 
-    if settings["workers"] > 1:
-        threads = max([stockfish_options.get("Threads", 1), *(c.cpu_threads for c in variants.values())])
-        if settings["workers"] * threads > report["available_cpus"]:
-            raise ValueError("Tournament workers multiplied by engine threads exceeds available CPUs")
+    if benchmark_workers > 1:
         with ProcessPoolExecutor(settings["workers"], mp_context=multiprocessing.get_context("spawn")) as pool:
             for mode, limit in limits.items():
                 jobs = [(pair, variants, stockfish, stockfish_options, openings, limit,

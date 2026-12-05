@@ -281,7 +281,8 @@ aborts the current iteration, allowing the last completed move to stand.
 Automatic fivefold and 75-move draws apply independently of claimable
 draws. `claim_draws` enables an optional zero score where the side to move can
 claim and still lets it search for a win. UCI still emits a legal move, as this
-interface has no separate claim action. The tournament runner's
+interface has no separate claim action. When the best available result
+comes from an intended-move claim, Capri emits the move that enables it. The tournament runner's
 `adjudicate_claims` switch controls whether claimable games are automatically
 adjudicated by the harness. Compare its two settings when investigating
 threefold results. PGNs and reports retain the exact termination reason.
@@ -331,7 +332,8 @@ preconfigured tournament points and a minimum number of completed games.
 reference checkpoint intact.
 
 The experiment runner measures CPU inference in isolation before optional
-parallel tournaments. Reports include paired game results, named
+parallel tournaments. Worker preflight uses CPU affinity and the container
+CPU quota when available. Reports include paired game results, named
 terminations, PGNs, effective configs, checkpoint hashes, validation metrics
 when recorded and common test metrics when requested. An Elo estimate is
 shown only for at least 30 distinct opening pairs without unfinished games

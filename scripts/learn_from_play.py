@@ -7,7 +7,6 @@ from itertools import islice
 import json
 from math import isfinite
 import multiprocessing
-import os
 from pathlib import Path
 import random
 from shutil import disk_usage
@@ -22,7 +21,7 @@ from fiveaichess.neural.dataset import load_manifest
 from fiveaichess.neural.iterative_data import placement_bytes, prepare
 from scripts.benchmark_engine import load_openings, search
 from scripts.benchmark_inference import make_variant
-from scripts.run_experiments import run, start_external, validate_keys
+from scripts.run_experiments import available_cpus, run, start_external, validate_keys
 from scripts.train_neural_model import file_hash, load_training_config, progress_path, train
 
 
@@ -118,7 +117,7 @@ def initialize_player(stack, spec):
 
 
 def cpu_limit(workers, threads):
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    available = available_cpus()
     if workers * threads > available:
         raise ValueError(f"{workers} workers × {threads} threads exceeds {available} CPUs")
 
