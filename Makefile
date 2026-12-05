@@ -28,3 +28,15 @@ inference:
 
 tournament experiments:
 	$(PYTHON) -m scripts.run_experiments $(ARGS)
+
+.PHONY: self-play annotate dataset learn report
+self-play:
+	$(PYTHON) -m scripts.learn_from_play generate $(ARGS)
+annotate:
+	$(PYTHON) -m scripts.learn_from_play annotate $(ARGS)
+dataset:
+	$(PYTHON) -m scripts.learn_from_play prepare $(ARGS)
+learn:
+	$(PYTHON) -m scripts.learn_from_play cycle $(ARGS)
+report:
+	$(PYTHON) -m scripts.summarize_experiment $(ARGS)

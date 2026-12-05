@@ -12,6 +12,7 @@ training checkout and its running experiments separate.
 - Stage 4 complete. Native incremental FP32, scalar fallback and AVX2 pass equivalence and restoration tests. Next: training continuation.
 - Stage 5 complete. Warm start, atomic best/latest, scheduler and epoch resume tested. Next: benchmark discovery and reporting.
 - Stage 6 complete. Runner discovery, held-out evaluation, ablations, paired budgets and PGN/JSON/CSV reporting are available. Next: self-play and annotation.
+- Stage 7 complete. Game recovery, teacher labeling, leakage-safe overlay and gated candidate loop pass focused tests and a Stockfish smoke run. Next: integration and delivery.
   incremental inference, checkpoint continuation and experiment automation.
 - GPU VM and overnight checkpoints are external. Use lightweight fixtures here.
 - Baseline verification exposed non-bitwise threaded FP32 reductions. The exact CPU resume test uses one thread.

@@ -60,10 +60,11 @@ class StockfishPlayer:
         nodes = constraints.get("nodes")
         result = self.process.play(
             board, chess.engine.Limit(depth=depth, nodes=nodes, time=movetime / 1000 if movetime else None),
-            game=object(), info=chess.engine.INFO_BASIC,
+            game=object(), info=chess.engine.INFO_BASIC | chess.engine.INFO_SCORE,
         )
+        score = result.info.get("score")
         self.stats.update(nodes=result.info.get("nodes", 0), depth=result.info.get("depth", 0),
-                          reason="uci")
+                          reason="uci", score_cp_white=score.white().score() if score else None)
         return result.move
 
 

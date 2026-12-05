@@ -367,7 +367,7 @@ class PositionBatches(IterableDataset):
         self.rows = 0
         count = manifest["rows"][split] if limit is None else limit
         for shard in manifest["shards"][split]:
-            selected = min(shard["rows"], count - self.rows)
+            selected = min(shard.get("selected_rows", shard["rows"]), count - self.rows)
             if not selected:
                 break
             self.shards.append((shard, selected))
