@@ -1,0 +1,14 @@
+# Capri development status
+
+Branch `alec/search-optimization` in the separate search worktree, based on
+`3025811`. The previous search and runner baseline is `97eafba`. Keep the
+training checkout and its running experiments separate.
+
+- Stage 0 complete. Existing search, native inference, epoch recovery and the
+  tournament runner are the starting point for the follow-up stages.
+- Next: TT diagnostics, search instrumentation, bounded quiescence, native
+  incremental inference, checkpoint continuation and experiment automation.
+- GPU VM and overnight checkpoints are external. Use lightweight fixtures here.
+- Baseline verification exposed non-bitwise threaded FP32 reductions. The exact CPU resume test uses one thread.
+
+Resume with `git log -8 --oneline`, `make verify` and `make test`.

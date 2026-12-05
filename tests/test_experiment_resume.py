@@ -22,7 +22,7 @@ class ExperimentTests(unittest.TestCase):
                 rows.append(f"{board.fen()},{len(rows) * 47}\n")
             for split in ("train", "validation"):
                 (path / f"{split}.csv").write_text("fen,score_cp_white\n" + "".join(rows), encoding="utf-8")
-            config = TrainingConfig(data_dir=path, epochs=1, batch_size=2, seed=19)
+            config = TrainingConfig(data_dir=path, epochs=1, batch_size=2, seed=19, threads=1)
             train(config, verbose=False, keep_progress=True)
             continued = replace(config, epochs=2)
             result = train(continued, verbose=False, resume=True)
