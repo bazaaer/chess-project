@@ -15,10 +15,10 @@ from shutil import copyfile
 import chess
 import chess.engine
 
-from fiveaichess.config import InferenceConfig, TrainingConfig, load_config, save_config, tomllib
+from fiveaichess.config import InferenceConfig, load_config, save_config, tomllib
 from scripts.benchmark_engine import load_openings, play_pair, search, summarize
 from scripts.benchmark_inference import make_variant, measurements, position_sample, timing
-from scripts.train_neural_model import progress_path, train
+from scripts.train_neural_model import load_training_config, progress_path, train
 
 
 def fingerprint(path):
@@ -112,7 +112,7 @@ def run(plan, output):
     openings = load_openings(Path(options["openings"]) if "openings" in options else None)
     if any("config" not in job for job in training.values()):
         raise ValueError("Each training job requires a config")
-    configs = {name: load_config(TrainingConfig, Path(job["config"])) for name, job in training.items()}
+    configs = {name: load_training_config(Path(job["config"])) for name, job in training.items()}
     for name, entry in engines.items():
         if "training" in entry and (entry["training"] not in training or "checkpoint" in entry):
             raise ValueError(f"Invalid training reference for engine {name}")

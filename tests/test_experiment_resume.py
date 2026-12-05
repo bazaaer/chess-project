@@ -2,13 +2,14 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import chess
 import torch
 
 from fiveaichess.config import TrainingConfig
 from scripts.run_experiments import run
-from scripts.train_neural_model import progress_path, train
+from scripts.train_neural_model import load_training_config, progress_path, save_progress, train
 
 
 class ExperimentTests(unittest.TestCase):
@@ -22,11 +23,20 @@ class ExperimentTests(unittest.TestCase):
                 rows.append(f"{board.fen()},{len(rows) * 47}\n")
             for split in ("train", "validation"):
                 (path / f"{split}.csv").write_text("fen,score_cp_white\n" + "".join(rows), encoding="utf-8")
-            config = TrainingConfig(data_dir=path, epochs=1, batch_size=2, seed=19, threads=1)
+            config = TrainingConfig(data_dir=path, epochs=1, batch_size=2, seed=19, threads=1,
+                                    scheduler="cosine", scheduler_period=4, min_learning_rate=0.0001)
             train(config, verbose=False, keep_progress=True)
             continued = replace(config, epochs=2)
             result = train(continued, verbose=False, resume=True)
             self.assertEqual([epoch["epoch"] for epoch in result["epochs"]], [1, 2])
+            self.assertLess(result["epochs"][1]["learning_rate"], result["epochs"][0]["learning_rate"])
+            with self.assertRaises(FileExistsError):
+                train(config, verbose=False)
+            recorded = progress_path(config.checkpoint_path).read_bytes()
+            with patch("scripts.train_neural_model.torch.save", side_effect=OSError("interruption")):
+                with self.assertRaises(OSError):
+                    save_progress({}, progress_path(config.checkpoint_path))
+            self.assertEqual(progress_path(config.checkpoint_path).read_bytes(), recorded)
             with self.assertRaisesRegex(ValueError, "differ"):
                 train(replace(continued, batch_size=3), verbose=False, resume=True)
             continuous = replace(continued, output=path / "continuous.pt")
@@ -83,3 +93,26 @@ class ExperimentTests(unittest.TestCase):
                 self.assertTrue(checkpoint.is_file())
                 self.assertTrue(progress_path(checkpoint).is_file())
                 self.assertEqual(initial["training"][name]["epochs"], report["epochs"])
+
+    def test_warm_start_uses_authoritative_architecture(self):
+        from fiveaichess.utilities.neural_model import build_model
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            source = path / "reference.pt"
+            torch.save({
+                "checkpoint_version": 1, "encoding_version": 1, "score_perspective": "white",
+                "activation": "relu", "target_scale_cp": 120.0, "hidden_widths": (16, 5),
+                "state_dict": build_model((16, 5)).state_dict(),
+            }, source)
+            settings = {"warm_start": source, "data_dir": path, "epochs": 1,
+                        "scheduler": "plateau", "profile_batches": 1}
+            for split in ("train", "validation"):
+                (path / f"{split}.csv").write_text(f"fen,score_cp_white\n{chess.STARTING_FEN},40\n")
+            config = load_training_config(overrides=settings)
+            self.assertEqual((config.hidden_widths, config.target_scale_cp), ((16, 5), 120))
+            with self.assertRaisesRegex(ValueError, "hidden_widths conflicts"):
+                load_training_config(overrides={**settings, "hidden_widths": (128, 32)})
+            result = train(config, verbose=False)
+            self.assertIn("optimizer_seconds", result["epochs"][0]["profile"])
+            self.assertEqual(torch.load(config.checkpoint_path, weights_only=True)["hidden_widths"], (16, 5))

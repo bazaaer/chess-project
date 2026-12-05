@@ -73,6 +73,12 @@ class TrainingConfig:
     precision: str = "fp32"
     optimizer: str = "adam"
     learning_rate: float = 0.001
+    scheduler: str = "constant"
+    scheduler_period: int = 20
+    scheduler_patience: int = 2
+    min_learning_rate: float = 0.0
+    warm_start: Path | None = None
+    profile_batches: int = 0
     loss: str = "huber"
     huber_delta: float = 1.0
     target_scale_cp: float = 100.0
@@ -101,6 +107,11 @@ class TrainingConfig:
         choice("precision", self.precision, ("fp32", "fp16", "bf16"))
         choice("optimizer", self.optimizer, ("adam", "adamw"))
         choice("loss", self.loss, ("huber", "mse"))
+        choice("scheduler", self.scheduler, ("constant", "plateau", "cosine"))
+        bounds("scheduler_period", self.scheduler_period, 1)
+        bounds("scheduler_patience", self.scheduler_patience, 0)
+        bounds("profile_batches", self.profile_batches, 0)
+        bounds("min_learning_rate", self.min_learning_rate, 0, self.learning_rate)
         choice("decode_device", self.decode_device, ("device", "cpu"))
         for key in ("learning_rate", "huber_delta", "target_scale_cp", "clip_cp"):
             value = getattr(self, key)

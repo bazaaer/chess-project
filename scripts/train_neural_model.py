@@ -8,6 +8,7 @@ import json
 from math import isfinite, sqrt
 from pathlib import Path
 import random
+from time import perf_counter
 from tempfile import TemporaryDirectory
 
 import chess
@@ -15,9 +16,9 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from fiveaichess.config import TrainingConfig, config_dict, load_config, save_config
+from fiveaichess.config import TrainingConfig, config_dict, load_config, save_config, tomllib
 from fiveaichess.neural.encoding import ENCODING_VERSION, INPUT_WIDTH, decode_batch, encode_board
-from fiveaichess.neural.measure import Measurements
+from fiveaichess.neural.measure import Measurements, synchronize
 from fiveaichess.utilities.neural_model import (
     CHECKPOINT_VERSION, CP_PER_PAWN, SCORE_PERSPECTIVE, build_model, load_model,
 )
@@ -74,7 +75,7 @@ def make_loader(dataset, config, *, training=False, compact=True):
     )
 
 
-def prepare_batch(batch, format_name, config, device):
+def prepare_batch(batch, format_name, config, device, mark=None):
     scores = batch[-1]
     if format_name == "csv":
         features = batch[0]
@@ -87,12 +88,19 @@ def prepare_batch(batch, format_name, config, device):
         if config.decode_device == "device":
             boards = boards.to(device, non_blocking=config.non_blocking)
             metadata = metadata.to(device, non_blocking=config.non_blocking)
+            if mark:
+                mark("transfer_seconds")
         features = decode_batch(boards, metadata, format_name == "packed")
 
+    if mark:
+        mark("decode_seconds")
     if config.pin_memory and features.device.type == "cpu" and not features.is_pinned():
         features = features.pin_memory()
-    return (features.to(device, non_blocking=config.non_blocking),
-            scores.to(device, non_blocking=config.non_blocking))
+    result = (features.to(device, non_blocking=config.non_blocking),
+              scores.to(device, non_blocking=config.non_blocking))
+    if mark:
+        mark("transfer_seconds")
+    return result
 
 
 def size(dataset):
@@ -148,36 +156,112 @@ def save_progress(state, path):
         staging.replace(path)
 
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def resume_identity(effective, dataset):
     config = config_dict(effective)
     identity = {key: value for key, value in config.items() if key not in ("epochs", "output")}
     if dataset["format"] == "csv":
-        hashes = {}
-        for split in ("train", "validation"):
-            digest = hashlib.sha256()
-            with (effective.data_dir / f"{split}.csv").open("rb") as source:
-                for block in iter(lambda: source.read(1024 * 1024), b""):
-                    digest.update(block)
-            hashes[split] = digest.hexdigest()
+        hashes = {split: file_hash(effective.data_dir / f"{split}.csv")
+                  for split in ("train", "validation")}
         dataset = {**dataset, "sha256": hashes}
     return {"config": identity, "dataset": dataset}
 
 
+def model_widths(model):
+    return tuple(layer.out_features for layer in model if isinstance(layer, nn.Linear))[:-1]
+
+
+def load_training_config(path=None, overrides=None):
+    raw = {}
+    if path is not None:
+        with path.open("rb") as file:
+            raw.update(tomllib.load(file))
+    raw.update(overrides or {})
+    config = load_config(TrainingConfig, overrides=raw)
+    if config.warm_start is not None:
+        model, scale = load_model(config.warm_start)
+        widths = model_widths(model)
+        if "hidden_widths" in raw and widths != config.hidden_widths:
+            raise ValueError("hidden_widths conflicts with the warm-start checkpoint")
+        if "target_scale_cp" in raw and scale != config.target_scale_cp:
+            raise ValueError("target_scale_cp conflicts with the warm-start checkpoint")
+        config = replace(config, hidden_widths=widths, target_scale_cp=scale)
+    return config
+
+
+def make_scheduler(optimizer, config):
+    if config.scheduler == "plateau":
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, patience=config.scheduler_patience, min_lr=config.min_learning_rate)
+    if config.scheduler == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=config.scheduler_period, eta_min=config.min_learning_rate)
+    return None
+
+
+MIGRATION_FIELDS = ("scheduler", "scheduler_period", "scheduler_patience", "min_learning_rate",
+                    "warm_start", "profile_batches")
+
+
+def compatible_progress(state, identity):
+    if state.get("version") == 2:
+        return state.get("identity") == identity
+    if state.get("version") == 1:
+        previous = state["identity"]
+        settings = {key: getattr(TrainingConfig(), key) for key in MIGRATION_FIELDS}
+        return {**previous, "config": {**previous["config"], **settings}} == identity
+    return False
+
+
+class BatchProfile:
+    def __init__(self, device):
+        self.device = device
+        self.totals = {}
+        self.start = perf_counter()
+
+    def mark(self, phase):
+        synchronize(self.device)
+        now = perf_counter()
+        self.totals[phase] = self.totals.get(phase, 0.0) + now - self.start
+        self.start = now
+
+
 def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
-          keep_progress: bool = False) -> dict:
+          keep_progress: bool = True) -> dict:
     device = resolve_device(config)
     effective = replace(config, device=str(device), output=config.checkpoint_path)
+    output = effective.checkpoint_path
+    progress = progress_path(output)
+    if not resume and (output.exists() or progress.exists()):
+        raise FileExistsError(f"Experiment already exists at {output}. Use --resume or a new output")
     torch.manual_seed(effective.seed)
+    random.seed(effective.seed)
+    prepared_at = perf_counter()
     torch.set_num_threads(effective.threads)
     training, validation, format_name, dataset = training_data(effective)
+    preparation_seconds = perf_counter() - prepared_at
     compact = format_name != "csv"
     train_batches = make_loader(training, effective, training=True, compact=compact)
     validation_batches = make_loader(validation, effective, compact=compact)
-    model = build_model(effective.hidden_widths).to(device)
+    if effective.warm_start is not None and not resume:
+        model, scale = load_model(effective.warm_start)
+        if model_widths(model) != effective.hidden_widths or scale != effective.target_scale_cp:
+            raise ValueError("Effective architecture or score scale conflicts with the warm-start checkpoint")
+        model.to(device)
+    else:
+        model = build_model(effective.hidden_widths).to(device)
     huber_delta = effective.huber_delta * CP_PER_PAWN / effective.target_scale_cp
     loss_function = nn.HuberLoss(delta=huber_delta) if effective.loss == "huber" else nn.MSELoss()
     optimizer_type = {"adam": torch.optim.Adam, "adamw": torch.optim.AdamW}[effective.optimizer]
     optimizer = optimizer_type(model.parameters(), lr=effective.learning_rate)
+    scheduler = make_scheduler(optimizer, effective)
     mixed = effective.precision != "fp32"
     amp_dtype = torch.bfloat16 if effective.precision == "bf16" else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=effective.precision == "fp16")
@@ -185,23 +269,25 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
     best_validation = None
     best_epoch = 0
     epochs = []
-    output = effective.checkpoint_path
-    progress = progress_path(output)
     identity = resume_identity(effective, dataset) if resume or keep_progress else None
     if not compact:
         train_batches.sampler.generator = torch.Generator()
+    if identity is not None and effective.warm_start is not None:
+        identity["warm_start_sha256"] = file_hash(effective.warm_start)
     if resume:
         state = torch.load(progress, map_location="cpu", weights_only=True)
-        if state.get("version") != 1 or state.get("identity") != identity:
+        if not compatible_progress(state, identity):
             raise ValueError(f"Training options or dataset differ from {progress}")
         epochs = state["epochs"]
         if effective.epochs < len(epochs):
             raise ValueError("The epoch limit is below the number of completed epochs")
-        if len(epochs) > effective.epochs:
-            raise ValueError("Requested epoch count precedes saved progress")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         scaler.load_state_dict(state["scaler"])
+        if scheduler is not None:
+            scheduler.load_state_dict(state["scheduler"])
+        if "python_rng" in state:
+            random.setstate(state["python_rng"])
         best_state = state["best_state"]
         best_validation = state["best_validation"]
         best_epoch = state["best_epoch"]
@@ -211,6 +297,16 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
     if verbose:
         print(json.dumps({"device": str(device), "dataset": dataset, "training_config": config_dict(effective)}),
               flush=True)
+
+    def publish_best():
+        checkpoint = {
+            "checkpoint_version": CHECKPOINT_VERSION, "encoding_version": ENCODING_VERSION,
+            "score_perspective": SCORE_PERSPECTIVE, "target_scale_cp": effective.target_scale_cp,
+            "hidden_widths": effective.hidden_widths, "activation": effective.activation,
+            "training_config": config_dict(effective), "dataset": dataset,
+            "validation_metrics": best_validation, "epoch": best_epoch, "state_dict": best_state,
+        }
+        save_progress(checkpoint, output)
 
     for epoch in range(len(epochs) + 1, effective.epochs + 1):
         if effective.early_stopping_patience and epoch - 1 - best_epoch >= effective.early_stopping_patience:
@@ -222,18 +318,29 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
         model.train()
         train_loss = torch.zeros((), device=device)
         count = 0
+        profile = BatchProfile(device) if effective.profile_batches else None
+        learning_rate = optimizer.param_groups[0]["lr"]
         with Measurements(device) as phase:
-            for batch in train_batches:
-                features, scores = prepare_batch(batch, format_name, effective, device)
+            for index, batch in enumerate(train_batches):
+                mark = profile.mark if profile and index < effective.profile_batches else None
+                if mark:
+                    mark("data_loading_seconds")
+                features, scores = prepare_batch(batch, format_name, effective, device, mark)
                 if effective.clip_cp is not None:
                     scores = scores.clamp(-effective.clip_cp, effective.clip_cp)
                 targets = scores / effective.target_scale_cp
                 optimizer.zero_grad(set_to_none=True)
                 with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=mixed):
                     loss = loss_function(model(features), targets)
+                if mark:
+                    mark("forward_seconds")
                 scaler.scale(loss).backward()
+                if mark:
+                    mark("backward_seconds")
                 scaler.step(optimizer)
                 scaler.update()
+                if mark:
+                    mark("optimizer_seconds")
                 train_loss += loss.detach() * len(features)
                 count += len(features)
         with Measurements(device) as validation_phase:
@@ -242,44 +349,52 @@ def train(config: TrainingConfig, *, verbose: bool = True, resume: bool = False,
         loss_value = train_loss.item() / count
         if not isfinite(loss_value) or not all(isfinite(metrics[key]) for key in ("mae_cp", "rmse_cp")):
             raise RuntimeError(f"Epoch {epoch} produced non-finite loss or validation metrics")
+        if effective.scheduler == "plateau":
+            scheduler.step(metrics["mae_cp"])
+        elif scheduler is not None and epoch <= effective.scheduler_period:
+            scheduler.step()
         entry = {
-            "epoch": epoch, "train_loss": loss_value,
+            "epoch": epoch, "train_loss": loss_value, "learning_rate": learning_rate,
+            "next_learning_rate": optimizer.param_groups[0]["lr"],
             "train_positions": count, "train_positions_per_second": count / phase.report["seconds"],
             "training": phase.report, "validation": {**metrics, **validation_phase.report},
         }
+        if profile is not None:
+            entry["profile"] = {"batches": min(index + 1, effective.profile_batches),
+                                "one_time_preparation_seconds": preparation_seconds, **profile.totals}
         epochs.append(entry)
         if verbose:
             print(json.dumps(entry), flush=True)
-        if best_validation is None or metrics["mae_cp"] < best_validation["mae_cp"]:
+        improved = best_validation is None or metrics["mae_cp"] < best_validation["mae_cp"]
+        if improved:
             best_validation = metrics
             best_epoch = epoch
             best_state = {key: value.detach().to(device="cpu", copy=True)
                           for key, value in model.state_dict().items()}
         if identity is not None:
             save_progress({
-                "version": 1, "identity": identity, "epochs": epochs, "model": model.state_dict(),
+                "version": 2, "identity": identity, "epochs": epochs, "model": model.state_dict(),
                 "optimizer": optimizer.state_dict(), "scaler": scaler.state_dict(),
+                "scheduler": scheduler.state_dict() if scheduler is not None else None,
+                "python_rng": random.getstate(),
                 "best_state": best_state, "best_validation": best_validation, "best_epoch": best_epoch,
                 "cpu_rng": torch.get_rng_state(),
                 "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
             }, progress)
 
+        if improved:
+            publish_best()
+
     if best_state is None:
         raise RuntimeError("Training did not produce a valid checkpoint")
-    checkpoint = {
-        "checkpoint_version": CHECKPOINT_VERSION, "encoding_version": ENCODING_VERSION,
-        "score_perspective": SCORE_PERSPECTIVE, "target_scale_cp": effective.target_scale_cp,
-        "hidden_widths": effective.hidden_widths, "activation": effective.activation,
-        "training_config": config_dict(effective), "dataset": dataset,
-        "validation_metrics": best_validation, "epoch": best_epoch, "state_dict": best_state,
-    }
-    output.parent.mkdir(parents=True, exist_ok=True)
+    if resume:
+        # Recover an inference checkpoint if the previous process stopped
+        # between publishing its epoch state and publishing the best weights.
+        publish_best()
     with TemporaryDirectory(dir=output.parent) as temp:
-        staging = Path(temp)
-        torch.save(checkpoint, staging / "model.pt")
-        save_config(effective, staging / "training.toml")
-        (staging / "model.pt").replace(output)
-        (staging / "training.toml").replace(output.with_suffix(output.suffix + ".toml"))
+        staging = Path(temp) / "training.toml"
+        save_config(effective, staging)
+        staging.replace(output.with_suffix(output.suffix + ".toml"))
     duration = sum(epoch["training"]["seconds"] for epoch in epochs)
     report = {"checkpoint": str(output), "best_epoch": best_epoch,
               "best_validation": best_validation, "epochs": epochs, "training_seconds": duration,
@@ -308,6 +423,12 @@ def add_training_options(parser):
     parser.add_argument("--precision", choices=("fp32", "fp16", "bf16"))
     parser.add_argument("--optimizer", choices=("adam", "adamw"))
     parser.add_argument("--learning-rate", type=float)
+    parser.add_argument("--warm-start", type=Path)
+    parser.add_argument("--scheduler", choices=("constant", "plateau", "cosine"))
+    parser.add_argument("--scheduler-period", type=int)
+    parser.add_argument("--scheduler-patience", type=int)
+    parser.add_argument("--min-learning-rate", type=float)
+    parser.add_argument("--profile-batches", type=int)
     parser.add_argument("--loss", choices=("huber", "mse"))
     parser.add_argument("--huber-delta", type=float)
     parser.add_argument("--target-scale-cp", type=float)
@@ -337,13 +458,13 @@ def main():
     overrides = vars(parser.parse_args())
     test_checkpoint = overrides.pop("test_checkpoint", None)
     resume = overrides.pop("resume", False)
-    keep_progress = overrides.pop("save_progress", False)
+    overrides.pop("save_progress", None)
     try:
-        config = load_config(TrainingConfig, overrides.pop("config", None), overrides)
+        config = load_training_config(overrides.pop("config", None), overrides)
         if test_checkpoint:
             print(json.dumps({"test": evaluate_test(config, test_checkpoint)}, indent=2))
         else:
-            train(config, resume=resume, keep_progress=keep_progress)
+            train(config, resume=resume)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

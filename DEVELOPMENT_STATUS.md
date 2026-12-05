@@ -10,6 +10,7 @@ training checkout and its running experiments separate.
 - Stage 2 complete. Previous PV, promotion ordering, optional draw claims and detailed search timing are verified. Next: quiescence budgets.
 - Stage 3 complete. Configurable quiescence node and forcing-line limits share normal unwind. Next: native accumulator.
 - Stage 4 complete. Native incremental FP32, scalar fallback and AVX2 pass equivalence and restoration tests. Next: training continuation.
+- Stage 5 complete. Warm start, atomic best/latest, scheduler and epoch resume tested. Next: benchmark discovery and reporting.
   incremental inference, checkpoint continuation and experiment automation.
 - GPU VM and overnight checkpoints are external. Use lightweight fixtures here.
 - Baseline verification exposed non-bitwise threaded FP32 reductions. The exact CPU resume test uses one thread.
