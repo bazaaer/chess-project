@@ -1,0 +1,16 @@
+stockfish = "/usr/games/stockfish"
+skip_missing = false
+openings = "configs/experiments/feedback-start.fen"
+depth = 2
+movetime_ms = 100
+max_plies = 80
+calls = 100
+
+[stockfish_options]
+Threads = 1
+Hash = 16
+"Skill Level" = 0
+
+[[engine]]
+name = "Capri-final"
+config = "configs/capri-final.toml"

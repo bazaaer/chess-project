@@ -46,3 +46,7 @@ feedback-train:
 	$(PYTHON) -m scripts.learn_from_play train $(ARGS)
 feedback-evaluate:
 	$(PYTHON) -m scripts.learn_from_play evaluate $(ARGS)
+
+.PHONY: capri
+capri:
+	@./scripts/capri-uci.sh $(ARGS)

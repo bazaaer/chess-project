@@ -23,6 +23,12 @@ def make_agent(config: InferenceConfig, telemetry=None) -> capri:
 
         torch.set_num_threads(config.cpu_threads)
         utility = NeuralUtility(checkpoint, config.encoder, config.backend, config.native_library)
+        if config.expected_hidden_widths is not None:
+            widths = tuple(layer.out_features for layer in utility.model
+                           if isinstance(layer, torch.nn.Linear))[:-1]
+            if widths != config.expected_hidden_widths:
+                raise ValueError(f"Checkpoint {checkpoint} has hidden widths {widths}, "
+                                 f"expected {config.expected_hidden_widths}")
     else:
         utility = MaterialUtility()
 

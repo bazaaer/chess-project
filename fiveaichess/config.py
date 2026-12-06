@@ -136,6 +136,7 @@ class TrainingConfig:
 class InferenceConfig:
     evaluator: str = "material"
     checkpoint: Path | None = None
+    expected_hidden_widths: tuple[int, ...] | None = None
     device: str = "cpu"
     cpu_threads: int = 1
     encoder: str = "piece-map"
@@ -166,6 +167,10 @@ class InferenceConfig:
 
     def __post_init__(self):
         choice("evaluator", self.evaluator, ("material", "neural"))
+        if self.expected_hidden_widths is not None and (
+            not self.expected_hidden_widths or min(self.expected_hidden_widths) < 1
+        ):
+            raise ValueError("expected_hidden_widths must contain positive integers")
         choice("device", self.device, ("cpu",))
         choice("encoder", self.encoder, ("piece-map", "bitboards"))
         choice("backend", self.backend, INFERENCE_BACKENDS)

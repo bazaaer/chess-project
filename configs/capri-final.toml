@@ -1,0 +1,23 @@
+# Final 781 → 512 → 128 → 64 → 1 evaluator.
+evaluator = "neural"
+checkpoint = "data/feedback-512/candidate.pt"
+expected_hidden_widths = [512, 128, 64]
+# Explicit alternative: --checkpoint data/experiments/overnight-512-128-64.pt
+backend = "native-bitboards"
+device = "cpu"
+cpu_threads = 1
+time_budget_seconds = 5.0
+native_library = "data/inference/libcapri.so"
+
+transposition_table = true
+tt_entries = 65536
+tt_move_ordering = true
+quiescence = true
+quiescence_depth = 6
+mvv_lva = true
+killer_moves = true
+history_heuristic = true
+pv_ordering = true
+promotion_ordering = true
+tt_memory_mib = 64
+quiescence_evasions = 8
