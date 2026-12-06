@@ -6,6 +6,35 @@ default and requires no PyTorch. The search handles mates and automatic draws
 before evaluating a leaf. It reserves ±100,000 centipawns adjusted by ply for
 mate scores.
 
+
+## Final runtime and repository layout
+
+`configs/capri-final.toml` selects the feedback candidate and validates its
+512/128/64 hidden widths. This production profile uses the same optimized
+search for the reference checkpoint when selected explicitly. The UCI
+engine accepts a standard start, valid FEN, or position plus game history.
+The search chooses from the legal moves of the supplied board.
+
+| Responsibility | Location |
+| --- | --- |
+| Production launcher and config | `scripts/capri-uci.sh`, `configs/capri-final.toml`, `Makefile` |
+| Legal board state and UCI messages | `fiveaichess/engines/`, using python-chess |
+| Minimax, alpha-beta, move ordering, TT and quiescence | `fiveaichess/agents/` |
+| Model, checkpoint validation and White-relative scores | `fiveaichess/utilities/` |
+| Feature encoding and optional inference backends | `fiveaichess/neural/` |
+| Native bitboard evaluator and alternate C++ kernels | `native/capri_inference.cpp` |
+| Dataset building, training and resume | `fiveaichess/neural/dataset.py`, `scripts/preprocess_dataset.py`, `scripts/train_neural_model.py` |
+| Feedback generation, annotation and overlay | `scripts/learn_from_play.py`, `fiveaichess/neural/iterative_data.py` |
+| Benchmarks, reports and historical experiment plans | `scripts/benchmark_*.py`, `scripts/run_experiments.py`, `configs/experiments/` |
+
+The final runtime reads the checkpoint and native shared library. PyTorch
+loads the checkpoint and NumPy supplies native buffers. Game search
+and evaluation run on the CPU. Dataset processing, GPU training,
+Stockfish and the research backends are separate workflows. The unchanged
+inference and search paths are illustrated in the [study guide](docs/STUDY_GUIDE.md).
+Its [experimental results](docs/STUDY_GUIDE.md#17-experimental-results)
+connect the selected architecture and checkpoint to the supplied VM runs.
+
 ## Configuration and reproducibility
 
 | Configuration | Settings |

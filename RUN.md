@@ -1,6 +1,130 @@
-# Run Capri and the example engine
+# Run Capri
 
 Start in the repository root, where `pyproject.toml` is located. Use Bash on Linux and PowerShell on Windows.
+
+## Final Capri
+
+### Prepare the training VM worktree
+
+From the repository at `~/ai-project`, create a separate worktree and link the
+two trained checkpoints. The launcher defaults to the existing shared
+interpreter at `~/ai-project/.venv/bin/python`. Model files remain at their
+original locations. Production inference needs the checkpoints and a
+native build, so this setup leaves the training dataset in place.
+
+```bash
+cd "$HOME/ai-project"
+git fetch origin alec/final-consolidation
+git worktree add --detach "$HOME/capri-final-run" FETCH_HEAD
+cd "$HOME/capri-final-run"
+
+mkdir -p data/feedback-512 data/experiments
+test -r "$HOME/capri-feedback-run/data/feedback-512/candidate.pt"
+test -r "$HOME/ai-project/data/experiments/overnight-512-128-64.pt"
+ln -s "$HOME/capri-feedback-run/data/feedback-512/candidate.pt" data/feedback-512/candidate.pt
+ln -s "$HOME/ai-project/data/experiments/overnight-512-128-64.pt" \
+    data/experiments/overnight-512-128-64.pt
+
+export PYTHON="$HOME/ai-project/.venv/bin/python"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+make verify native
+make integration
+```
+
+If the original checkpoint has been stored elsewhere, use its actual path as
+the link source. Use `PYTHON=/path/to/python make capri` to select another
+existing interpreter. A missing selected checkpoint or incompatible
+architecture produces a startup error. The final configuration expects
+the 781 → 512 → 128 → 64 → 1 network with ReLU and 474,369 parameters.
+
+### Start the candidate or explicitly select the reference
+
+```bash
+make capri
+make capri ARGS='--checkpoint data/experiments/overnight-512-128-64.pt'
+make capri ARGS='--time-budget-seconds 0.1'
+```
+
+The first command launches the candidate. Run the alternatives separately
+after exiting the engine with `quit`. The same optimized search and native
+backend serve both checkpoints. The default hard ceiling is five seconds
+per move. A smaller requested move time further restricts that ceiling.
+
+In a running UCI session enter these lines one at a time. Wait for
+`uciok`, `readyok` and each `bestmove` where applicable.
+
+```text
+uci
+isready
+position startpos
+go depth 3
+position startpos moves e2e4
+go nodes 5000
+position fen 7k/5Q2/6K1/8/8/8/8/8 w - - 0 1
+go movetime 100
+quit
+```
+
+`depth` counts plies in the main search and `nodes` also counts
+quiescence visits. `movetime` uses milliseconds. All remain subject to
+the hard time ceiling. A terminal position returns `bestmove 0000`.
+Use standard start plus played moves if you want the engine to see
+earlier repetitions. A valid standalone FEN supplies the position and
+halfmove clock at game start.
+
+### Play against Stockfish
+
+On Linux, point the `stockfish` setting in
+`configs/experiments/final-stockfish.toml` at the local binary if it differs
+from `/usr/games/stockfish`. The example runner plays from the standard
+position with swapped colors at depth 2 and 100 ms. Its report includes
+Stockfish Skill Level 0 and MaterialUtility as an additional baseline.
+
+```bash
+make experiments ARGS='configs/experiments/final-stockfish.toml data/final-stockfish'
+make report ARGS='data/final-stockfish/report.json'
+```
+
+### Register the final engine in En Croissant on Linux
+
+1. On the machine running En Croissant, complete the worktree setup and use
+   `printf 'uci\nisready\nquit\n' | ./scripts/capri-uci.sh` to verify the launcher.
+   It resolves the checkout from its own location, including when started
+   with a different working directory.
+2. Run En Croissant once and close it. Print the absolute launcher path
+   with `realpath scripts/capri-uci.sh`.
+3. Open `~/.local/share/org.encroissant.app/engines/engines.json`. Append the
+   object below to the existing JSON array and replace its path with the
+   one printed above. If you have no existing engines file, put the object
+   in a JSON array with square brackets. Keep a comma between existing
+   objects and the new entry.
+
+```json
+{
+  "type": "local",
+  "id": "461cb863-68d6-46dd-9285-f89e842f8292",
+  "name": "Capri Final",
+  "version": "1.0",
+  "path": "/home/USER/capri-final-run/scripts/capri-uci.sh",
+  "loaded": true,
+  "settings": []
+}
+```
+
+4. Restart En Croissant and choose **Capri Final** for analysis or as a
+   player in a new game. For a match, add the Stockfish executable as a
+   second local engine and assign one engine to each color. Set the game
+   clock in the GUI. A GUI running on a separate machine needs its own
+   executable path and runtime access to the checkpoints. To host the
+   reference as a second engine, create an executable wrapper calling
+   the same absolute launcher with
+   `--checkpoint data/experiments/overnight-512-128-64.pt` and give that
+   wrapper a different JSON name and UUID.
+
+## Framework, earlier configurations and experiments
+
+The sections below cover the original examples and the retained research
+workflows. [Academic discussion and VM results](docs/STUDY_GUIDE.md)
 
 ## 1. Set up the Python environment
 

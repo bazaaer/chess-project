@@ -1,5 +1,24 @@
 # 5AI Labs: Chess Project
 
+## Final Capri engine
+
+Capri combines minimax, alpha-beta pruning, iterative deepening, move
+ordering, a transposition table and quiescence. It evaluates positions
+with a 781 → 512 → 128 → 64 → 1 ReLU network (474,369 parameters) through
+the native bitboard backend. The default checkpoint is the feedback
+candidate at `data/feedback-512/candidate.pt`. The original
+`data/experiments/overnight-512-128-64.pt` is an explicit comparison choice.
+
+Prepare the model links and compile the native library on the training VM,
+then launch with `make capri`. The same UCI launcher can be registered in
+En Croissant. [VM setup, UCI budgets and GUI registration](RUN.md#final-capri)
+
+- [Study guide, defence questions and measured VM results](docs/STUDY_GUIDE.md)
+- [Architecture and component boundaries](ARCHITECTURE.md)
+- [Repository status and verification](DEVELOPMENT_STATUS.md)
+
+## Project framework and examples
+
 In this lab you will build an artificially intelligent chess agent.
 
 This repository provides a light-weight framework built on top of `python-chess`, which implements the core chess logic. The framework hides the quirky details of this library and implements the Universal Chess Interface (UCI), an open communication protocol that enables chess engines to communicate with user interfaces and other software.

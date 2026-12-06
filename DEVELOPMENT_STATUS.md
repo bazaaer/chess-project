@@ -1,24 +1,26 @@
 # Capri development status
 
-Development is on `alec/teacher-feedback`, based on search commit `c6059ec`.
-The branch's standard-position suite started at `a9745de`. The feedback plan,
-mixture controls, candidate recovery and CUDA test path correction are in
-`0fab4c2`. Preserve the reference model and the separate training checkout.
+Final consolidation is on `alec/final-consolidation`, based on
+`alec/teacher-feedback` at `dc6e179`. The final UCI profile, launcher and
+verification tests were added in `ddc2bce`.
 
-- Entry point: `configs/experiments/feedback-stockfish-512.toml`.
-  It requests 100 paired Capri–Stockfish games, full-strength annotations,
-  an overlay mixing new labels with 100,000 original rows and warm-start
-  fine-tuning from `overnight-512-128-64.pt`.
-- Verification: 43 tests passed and two CUDA tests skipped locally. A CPU
-  smoke run with synthetic 512/128/64 weights and real Stockfish replayed
-  four legal PGNs. It produced 14 labels, mixed 13 novel labels with 64
-  original rows and verified that the source checkpoint was byte-identical.
-  Evaluation reused the same report on recovery. The smoke run reached its
-  ply cap and provides no playing-strength estimate.
-- The full reference, full dataset and CUDA VM were outside the development
-  workspace. Run the initial experiment there using the existing interpreter,
-  symlinked artifacts and the separate worktree in RUN.md section 11.
+- Production entry point is `make capri` or `scripts/capri-uci.sh`.
+  `configs/capri-final.toml` selects native-bitboards and the feedback
+  checkpoint. It checks the 512/128/64 hidden widths. Select the original
+  checkpoint explicitly with `--checkpoint`. See [RUN.md](RUN.md#final-capri).
+- [The study guide](docs/STUDY_GUIDE.md) covers the implementation and
+  preserves the supplied VM measurements, including the direct paired
+  feedback gate and the separate Stockfish comparisons.
+- Verification on the cloud ran 47 tests, with 45 passing and two CUDA
+  tests skipped. A synthetic 512/128/64 checkpoint exercised UCI play
+  from the standard start, randomized FENs, terminal positions, and
+  depth, node and time limits. It also played eight legal plies against
+  Stockfish 17.1 and delivered mate from an arbitrary FEN.
+- The trained candidate and original checkpoint remain on the VM. Link
+  both artifacts in the final worktree and reuse the existing Python
+  interpreter. The supplied VM result is the basis for the model choice.
 
-Resume with `git log -5 --oneline`, `make verify native` and
-`make integration`. Stage outputs and recovery data live under the selected
-output directory. Use `make report` to inspect a completed comparison.
+For an oral defence, use the [study guide](docs/STUDY_GUIDE.md) and
+[architecture map](ARCHITECTURE.md#final-runtime-and-repository-layout).
+For a live demonstration, prepare the links and build with `make native`,
+then use `make capri` or the En Croissant entry in RUN.md.
