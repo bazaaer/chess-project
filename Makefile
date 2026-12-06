@@ -40,3 +40,9 @@ learn:
 	$(PYTHON) -m scripts.learn_from_play cycle $(ARGS)
 report:
 	$(PYTHON) -m scripts.summarize_experiment $(ARGS)
+
+.PHONY: feedback-train feedback-evaluate
+feedback-train:
+	$(PYTHON) -m scripts.learn_from_play train $(ARGS)
+feedback-evaluate:
+	$(PYTHON) -m scripts.learn_from_play evaluate $(ARGS)

@@ -12,9 +12,15 @@ import chess.engine
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from fiveaichess.config import InferenceConfig, tomllib
 from fiveaichess.neural.dataset import PositionBatches, preprocess, split_for
 from fiveaichess.neural.iterative_data import placement_bytes, prepare
-from scripts.learn_from_play import annotate_batch, board_record, promotion_decision, run_stage, setup_db
+from scripts.benchmark_engine import load_openings
+from scripts.learn_from_play import (
+    annotate_batch, board_record, candidate_paths, evaluate_candidate, generate_game,
+    promotion_decision, randomize_opening, run_stage, setup_db,
+)
+from scripts.train_neural_model import file_hash
 
 
 class LearningTests(unittest.TestCase):
@@ -58,6 +64,9 @@ class LearningTests(unittest.TestCase):
             ]
             rows = annotate_batch((Path("stockfish"), 1, 16, chess.engine.Limit(depth=8),
                                    [(key, game, 0), (key, game, 1)]))
+            engine.configure.assert_called_once_with({
+                "Threads": 1, "Hash": 16, "Skill Level": 20, "UCI_LimitStrength": False,
+            })
         self.assertEqual(rows[0], (key, 6, -130, None, "e7e5"))
         self.assertEqual(rows[1], (key, 7, None, -3, None))
 
@@ -96,6 +105,11 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(manifest["rows"], {"train": 2, "validation": 1, "test": 1})
             self.assertEqual(manifest["overlay"]["rejected"], {"heldout_partition": 1, "already_in_reference": 1})
             self.assertEqual(len(list(PositionBatches(output, manifest, "train", None, 4))), 2)
+            self.assertEqual(manifest["overlay"]["original_per_teacher"], 1.0)
+            teacher_only = prepare(db, base, path / "teacher", original_samples=None,
+                                   original_per_teacher=0, batch_size=4, max_bytes=100_000)
+            self.assertEqual(teacher_only["rows"], {"train": 1, "validation": 1, "test": 1})
+            self.assertEqual(teacher_only["overlay"]["original_per_teacher"], 0)
 
     def test_promotion_uses_completed_color_pairs(self):
         criteria = {"minimum_finished": 2, "minimum_score": 0.55}
@@ -104,3 +118,97 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(promotion_decision([white, black], criteria), (False, 0, None))
         self.assertEqual(promotion_decision([white, dict(black, result="1-0")], criteria), (False, 2, 50))
         self.assertEqual(promotion_decision([white, dict(black, result="0-1")], criteria), (True, 2, 100))
+
+    def test_feedback_plan_has_50_balanced_distinct_six_ply_openings(self):
+        plan = Path("configs/experiments/feedback-stockfish-512.toml")
+        with plan.open("rb") as file:
+            options = tomllib.load(file)
+        settings = options["games"]
+        start, = load_openings(Path(settings["openings"]))
+        self.assertEqual(start.fen(), chess.STARTING_FEN)
+        rng = random.Random(settings["seed"])
+        openings = [randomize_opening(start, rng, settings["opening_plies"])
+                    for _ in range(settings["repeats"])]
+        self.assertEqual(len(openings), 50)
+        self.assertEqual(len({board.epd() for board in openings}), 50)
+        for board in openings:
+            replay = chess.Board()
+            self.assertEqual(len(board.move_stack), 6)
+            for move in board.move_stack:
+                self.assertIn(move, replay.legal_moves)
+                replay.push(move)
+            self.assertEqual(board.fen(), replay.fen())
+        candidate = options["candidate"]
+        evaluation = load_openings(Path(candidate["openings"]))
+        self.assertEqual(evaluation[0].fen(), chess.STARTING_FEN)
+        self.assertTrue({board.epd() for board in openings}.isdisjoint(board.epd() for board in evaluation))
+        self.assertNotEqual(candidate["seed"], settings["seed"])
+
+    def test_capri_exploration_preserves_teacher_selected_move(self):
+        policy = {"tactical": True, "repetition": True, "endgame_pieces": 10, "sample_every": 1,
+                  "swing_cp": 100, "shallow_nodes": 0}
+        capri = ("Capri", InferenceConfig(evaluator="neural"))
+        stockfish = ("Stockfish", (Path("stockfish"), {}))
+
+        def select(_, board, __, state):
+            state["score_cp_white"] = 123
+            return chess.Move.from_uci("e2e4" if board.turn else "e7e5"), {}
+
+        with patch("scripts.learn_from_play.initialize_player", return_value=(object(), {})), \
+             patch("scripts.learn_from_play.search", side_effect=select):
+            for order, observed in (((capri, stockfish), 0), ((stockfish, capri), 1)):
+                _, game, features = generate_game(
+                    (0, board_record(chess.Board()), order, {"depth": 1}, 2, 3, 1, "capri", policy)
+                )
+                self.assertNotEqual(game["moves"][observed], game["selected_moves"][observed])
+                self.assertEqual(game["moves"][1-observed], game["selected_moves"][1-observed])
+                self.assertEqual(game["evaluations_cp_white"], [123, 123])
+                self.assertEqual(features[observed][5], game["moves"][observed])
+
+    def test_candidate_cannot_alias_reference(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            reference = path / "reference.pt"
+            reference.write_bytes(b"immutable reference")
+            (path / "candidate.pt").symlink_to(reference)
+            with self.assertRaisesRegex(ValueError, "separate from the reference"):
+                candidate_paths({"reference": str(reference)}, path)
+            self.assertEqual(reference.read_bytes(), b"immutable reference")
+
+    def test_evaluation_reuses_finished_comparison(self):
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(":memory:")) as db:
+            path = Path(temp)
+            setup_db(db, {}, path)
+            reference, candidate = [path / f"{name}.pt" for name in ("reference", "candidate")]
+            reference.write_bytes(b"reference")
+            candidate.write_bytes(b"candidate")
+            (path / "candidate-training.json").write_text(json.dumps({
+                "reference_sha256": file_hash(reference), "sha256": file_hash(candidate),
+            }))
+            options = {"candidate": {"reference": str(reference), "training_config": "training.toml", "seed": 11},
+                       "acceptance": {"minimum_finished": 2, "minimum_score": 0.55}}
+            games = [{"opening": 0, "white": "candidate", "result": "1-0"},
+                     {"opening": 0, "white": "reference", "result": "0-1"}]
+            report = {
+                "matches": {"time": [{"variants": ["reference", "candidate"], "games": games}]},
+                "engines": {name: {"sha256": file_hash(path)} for name, path in
+                            (("reference", reference), ("candidate", candidate))},
+            }
+
+            def finish(plan, output):
+                output.mkdir()
+                (output / "experiment.toml").write_bytes(plan.read_bytes())
+                (output / "report.json").write_text(json.dumps(report))
+                return report
+
+            with patch("scripts.learn_from_play.run", side_effect=finish) as launch:
+                first = evaluate_candidate(db, options, path)
+                second = evaluate_candidate(db, options, path)
+            launch.assert_called_once()
+            self.assertEqual(first, second)
+            self.assertTrue(second["accepted"])
+            self.assertEqual(reference.read_bytes(), b"reference")
+            report["engines"]["candidate"]["sha256"] = "stale"
+            (path / "comparison/report.json").write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "saved comparison"):
+                evaluate_candidate(db, options, path)

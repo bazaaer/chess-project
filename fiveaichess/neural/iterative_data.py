@@ -59,7 +59,8 @@ def exclude_reference(db, original, manifest):
 
 
 def prepare(db, original: Path, output: Path, *, original_samples: int | None,
-            batch_size: int, max_bytes: int, minimum_disagreement: int = 0):
+            batch_size: int, max_bytes: int, minimum_disagreement: int = 0,
+            original_per_teacher: float | None = None):
     if output.exists():
         raise FileExistsError(output)
     manifest = load_manifest(original)
@@ -69,11 +70,16 @@ def prepare(db, original: Path, output: Path, *, original_samples: int | None,
     db.execute("CREATE TEMP TABLE eligible (placement BLOB PRIMARY KEY, fen TEXT, depth INTEGER, cp INTEGER)")
     try:
         labels = db.execute("""
-            SELECT p.placement, p.fen, t.depth, t.cp, p.engine_cp
+            SELECT p.placement, p.fen, t.depth, t.cp, p.engine_cp, t.mate
             FROM positions p JOIN labels t USING (placement)
-            WHERE t.mate IS NULL AND t.cp IS NOT NULL AND t.cp BETWEEN -32768 AND 32767
         """)
-        for placement, fen, depth, cp, prediction in labels:
+        for placement, fen, depth, cp, prediction, mate in labels:
+            if mate is not None:
+                counts["mate_labels"] += 1
+                continue
+            if cp is None or not -32768 <= cp <= 32767:
+                counts["missing_or_out_of_range_cp"] += 1
+                continue
             board = chess.Board(fen)
             if split_for(board.board_fen(), manifest["seed"], manifest["split_percentages"]) != "train":
                 counts["heldout_partition"] += 1
@@ -109,7 +115,13 @@ def prepare(db, original: Path, output: Path, *, original_samples: int | None,
                 shards.append({"file": filename, "rows": len(chunk), "bytes": size})
                 for fen, depth, cp in chunk:
                     digest.update(f"{fen}\t{depth}\t{cp}\n".encode("utf-8"))
-            remaining = manifest["rows"]["train"] if original_samples is None else original_samples
+            remaining = manifest["rows"]["train"]
+            if original_samples is not None:
+                remaining = min(remaining, original_samples)
+            elif original_per_teacher is not None:
+                # Cap before multiplying, including ratios larger than the available data.
+                if original_per_teacher < remaining / eligible:
+                    remaining = int(original_per_teacher * eligible)
             original_count = 0
             for source in manifest["shards"]["train"]:
                 count = min(source.get("selected_rows", source["rows"]), remaining)
@@ -127,6 +139,7 @@ def prepare(db, original: Path, output: Path, *, original_samples: int | None,
                         "shards": splits, "content_sha256": digest.hexdigest(),
                         "overlay": {"reference_sha256": manifest["content_sha256"],
                                     "original_train_rows": original_count, "teacher_train_rows": eligible,
+                                    "original_per_teacher": original_count / eligible,
                                     "teacher": json.loads(teacher[0]) if teacher else None,
                                     "rejected": dict(counts)}}
             payload = json.dumps(combined, indent=2) + "\n"

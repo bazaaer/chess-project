@@ -1,0 +1,69 @@
+storage_bytes = 536870912
+
+[first]
+name = "Capri"
+checkpoint = "data/experiments/overnight-512-128-64.pt"
+config = "configs/experiments/search-optimized.toml"
+
+[second]
+name = "Stockfish"
+uci = "/usr/games/stockfish"
+
+[second.options]
+Threads = 1
+Hash = 16
+"Skill Level" = 0
+UCI_LimitStrength = false
+
+[games]
+openings = "configs/experiments/feedback-start.fen"
+repeats = 50
+seed = 42
+opening_plies = 6
+exploration = 0.05
+exploration_scope = "capri"
+nodes = 3000
+max_plies = 160
+max_plies_includes_opening = true
+workers = 2
+
+[selection]
+tactical = true
+endgame_pieces = 10
+repetition = true
+swing_cp = 100
+teacher_disagreement_cp = 150
+shallow_nodes = 150
+sample_every = 8
+
+[teacher]
+executable = "/usr/games/stockfish"
+depth = 12
+threads = 1
+hash_mib = 16
+workers = 2
+batch_size = 32
+
+[dataset]
+original = "data/capri-bitboards-full"
+original_samples = 100000
+batch_size = 4096
+
+[candidate]
+reference = "data/experiments/overnight-512-128-64.pt"
+training_config = "configs/experiments/feedback-training-512.toml"
+inference_config = "configs/experiments/search-optimized.toml"
+heldout_config = "configs/experiments/full-heldout.toml"
+stockfish = "/usr/games/stockfish"
+stockfish_skill = 5
+openings = "configs/experiments/feedback-evaluation.fen"
+seed = 20261206
+depth = 3
+movetime_ms = 100
+max_plies = 160
+repeats = 2
+workers = 2
+
+[acceptance]
+minimum_finished = 30
+minimum_score = 0.55

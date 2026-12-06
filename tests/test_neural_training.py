@@ -112,7 +112,8 @@ class TrainingTests(unittest.TestCase):
                         preprocess(source, prepared, format_name=format_name,
                                    perspective="white", max_positions=300)
                     config = TrainingConfig(
-                        data_dir=prepared, device="cuda", decode_device=decode_device,
+                        data_dir=prepared, output=root / f"{format_name}-{decode_device}-{precision}.pt",
+                        device="cuda", decode_device=decode_device,
                         precision=precision, pin_memory=True, non_blocking=True, epochs=1,
                         train_samples=50, validation_samples=10, batch_size=16,
                     )
