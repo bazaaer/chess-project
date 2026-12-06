@@ -455,3 +455,71 @@ distinct, balanced openings and more games for a strength decision. Set a
 workspace storage budget and leave room for atomic staging. SQLite can
 temporarily allocate a rollback journal. The Parquet overlay reads the
 existing reference dataset in place.
+
+## 11. Run the 512/128/64 Stockfish feedback experiment
+
+Set up a separate worktree on the training VM and reuse the CUDA interpreter,
+reference model and Parquet dataset from the existing project. Run these
+commands for a fresh worktree:
+
+```bash
+cd "$HOME/ai-project"
+git fetch origin alec/teacher-feedback
+git worktree add --detach "$HOME/capri-feedback-run" FETCH_HEAD
+cd "$HOME/capri-feedback-run"
+mkdir -p data/experiments
+ln -s "$HOME/ai-project/data/capri-bitboards-full" data/capri-bitboards-full
+ln -s "$HOME/ai-project/data/experiments/overnight-512-128-64.pt" \
+    data/experiments/overnight-512-128-64.pt
+export PYTHON="$HOME/ai-project/.venv/bin/python"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+make verify native
+make integration
+```
+
+Set `PYTHON` to the path of the existing CUDA interpreter if its environment
+has another name. If Stockfish lives elsewhere, update `second.uci`,
+`teacher.executable` and `candidate.stockfish` in the experiment plan.
+
+The initial plan plays 50 opening pairs from the standard position. Each
+pair shares six seeded legal opening plies and reverses the colors. The
+160-ply limit includes those six plies. Only Capri explores at 5%. Two CPU
+workers generate games at 3,000 nodes per move, and two single-threaded
+Stockfish workers annotate at depth 12. The separate evaluation suite
+contains the standard position and 15 seeded positions with a different
+seed. Stockfish plays at skill 5 during candidate evaluation, configurable
+through `candidate.stockfish_skill`.
+
+Run the entire workflow using the same output directory for recovery:
+
+```bash
+PLAN=configs/experiments/feedback-stockfish-512.toml
+OUT=data/feedback-512
+make learn ARGS="$PLAN $OUT"
+make report ARGS="$OUT/comparison/report.json"
+```
+
+To run or inspect stages separately:
+
+```bash
+make self-play ARGS="$PLAN $OUT"
+make annotate ARGS="$PLAN $OUT"
+make dataset ARGS="$PLAN $OUT"
+make feedback-train ARGS="$PLAN $OUT"
+make feedback-evaluate ARGS="$PLAN $OUT"
+make report ARGS="$OUT/comparison/report.json"
+```
+
+The PGN contains the played games and termination reasons. The SQLite file
+retains trajectories and teacher labels. `dataset/manifest.json` reports
+teacher rows, original rows and exclusions. To control the mixture by ratio,
+replace `dataset.original_samples` with `dataset.original_per_teacher`.
+The original plan adds up to 100,000 original training rows by reference.
+A full duplicate scan reads the existing Parquet shards in bounded batches.
+
+The trainer creates `candidate.pt` and its recovery state under the output
+directory. `comparison/report.json` reports evaluation latency, search
+depth, matches, terminations, and MAE/RMSE on the common held-out sample
+(up to 100,000 test positions). `decision.json` records the acceptance gate.
+A completed comparison is reused when the checkpoint and evaluation inputs
+still match. Use a fresh output directory for changed experiment settings.

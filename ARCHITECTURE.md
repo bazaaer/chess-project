@@ -339,3 +339,53 @@ when recorded and common test metrics when requested. An Elo estimate is
 shown only for at least 30 distinct opening pairs without unfinished games
 and with finite bootstrap bounds. Determine playing strength with a larger
 suite than the supplied pilot.
+
+## The 512-wide teacher feedback experiment
+
+The reference MLP learned by supervised regression. Its inputs describe a
+position and each target is a precomputed White-relative Stockfish score.
+The feedback experiment adds positions reached by Capri and its opponents.
+This changes which positions the model sees, including tactical decisions,
+endgames and repeating lines that the earlier dataset may represent
+differently. Stockfish analyzes these saved positions and supplies fresh
+centipawn targets, a preferred move and separate mate information. The
+workflow is teacher-guided fine-tuning: the network learns from fixed
+teacher targets, and match outcomes measure the candidate's play.
+
+Game generation uses Stockfish skill 0. Annotation starts a separate
+Stockfish process at full skill and reconstructs the original history
+before analysis. A game record includes the played moves, the engines'
+selected moves before exploration and their White-relative evaluations.
+Positions can be selected for tactical moves, changing evaluations on
+the same side's turns, repetition, endgames, disagreement with a shallow
+search or periodic sampling. A large teacher disagreement is marked after
+annotation. It may reflect a tactical mistake, a difference in search
+budget, or uncertainty in the teacher's own score.
+
+Warm start loads the reference weights and uses a fresh Adam optimizer.
+The 512/128/64 architecture, features, search and inference backend stay
+fixed, so the experiment changes the evaluator through its training
+examples. A smaller learning rate makes each update more conservative.
+Mixing original and feedback positions can reduce catastrophic forgetting
+by continuing to train on positions from the earlier distribution. It can
+also dilute the new labels, so the dataset manifest reports the realized
+mix. The original validation and test shards keep their membership.
+
+Deduplication is by piece placement, including when turn or rights differ.
+The overlay excludes placements already found in any original shard.
+This keeps the mixture disjoint and can also omit useful corrective labels
+for familiar positions. The manifest reports those omissions as
+`already_in_reference`. Mate and unusable centipawn labels are counted
+separately. The SQLite database retains the complete teacher labels.
+
+A candidate with lower MAE may still play weaker moves. The model's errors
+on a few critical positions and their interaction with search matter to the
+result of a game. The acceptance decision uses at least 30 finished games
+in complete color-swapped pairs and at least 55% of the points against
+the reference at the fixed time budget. Equal-depth games and games
+against MaterialUtility and Stockfish are also reported. Games that reach
+the ply cap stay unfinished. The held-out sample is reported once per
+completed comparison and does not enter the acceptance rule. A decision
+records the eligible checkpoint and preserves the reference. The small
+opening suite, finite teacher budget and results from one reference model
+limit what this experiment can establish.
