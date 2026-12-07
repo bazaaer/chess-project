@@ -1,0 +1,63 @@
+{
+  "source": "Training VM measurements supplied by the team for CAPRI-FINAL-002",
+  "checkpoint": {"model": "Supervised V4-C", "vm_basename": "supervised-v4-C.pt", "submission_path": "models/capri-final.pt", "sha256": null},
+  "heldout": {
+    "positions": 100000,
+    "centipawns": {
+      "V1": {"mae": 73.055329, "rmse": 133.241420},
+      "V2": {"mae": 72.304075, "rmse": 132.098873},
+      "V3": {"mae": 72.321664, "rmse": 132.462001},
+      "V4-C": {"mae": 70.599497, "rmse": 130.063393},
+      "V4-D": {"mae": 70.303583, "rmse": 129.715676}
+    }
+  },
+  "continued_training": {
+    "model": "V2", "warm_start": "V1", "epochs": 17, "training_positions": 249253108,
+    "best_epoch": 13, "best_validation_mae_cp": 72.094888
+  },
+  "second_feedback": {
+    "generator": "V2", "games": 1000, "collected_and_annotated": 62329,
+    "retained_positions": null,
+    "teacher": {"engine": "Stockfish 16", "skill": 20, "depth": 15},
+    "stockfish_levels": [
+      {"level": 0, "games": 50, "collected": 2487},
+      {"level": 1, "games": 100, "collected": 5716},
+      {"level": 2, "games": 150, "collected": 9286},
+      {"level": 3, "games": 250, "collected": 16246},
+      {"level": 4, "games": 200, "collected": 12843},
+      {"level": 5, "games": 250, "collected": 15751}
+    ]
+  },
+  "feedback_ratios": {
+    "V3": {"feedback_pct": 20, "val_mae_cp": 72.097395, "val_rmse_cp": 126.740090},
+    "V4-A": {"feedback_pct": 10, "val_mae_cp": 72.121282, "val_rmse_cp": 126.767226},
+    "V4-B": {"feedback_pct": 5, "val_mae_cp": 72.059392, "val_rmse_cp": 126.670748},
+    "V4-C": {"feedback_pct": 2, "val_mae_cp": 70.410625, "val_rmse_cp": 124.210154, "epochs": 50},
+    "V4-D": {"feedback_pct": 1, "val_mae_cp": 70.128204, "val_rmse_cp": 123.817773, "epochs": 50}
+  },
+  "round_robin": {
+    "games": 300, "opening_positions": 50, "movetime_ms": 100, "workers": 4, "both_colors": true,
+    "results": {
+      "V2": {"wins": 26, "draws": 85, "losses": 89, "score_pct": 34.25},
+      "V4-C": {"wins": 78, "draws": 93, "losses": 29, "score_pct": 62.25},
+      "V4-D": {"wins": 60, "draws": 94, "losses": 46, "score_pct": 53.50}
+    },
+    "direct_score_pct": {"V4-C vs V2": 68, "V4-D vs V2": 63.5, "V4-C vs V4-D": 56.5}
+  },
+  "stockfish_validation": {
+    "games": 240, "games_per_model": 120, "games_per_model_per_level": 20,
+    "movetime_ms": 100, "backend": "NumPy sparse", "identical_openings": true,
+    "levels": [
+      {"level": 0, "V2": 62.50, "V4-C": 81.58},
+      {"level": 1, "V2": 47.50, "V4-C": 77.50},
+      {"level": 2, "V2": 60.53, "V4-C": 70.00},
+      {"level": 3, "V2": 27.50, "V4-C": 41.67},
+      {"level": 4, "V2": 25.00, "V4-C": 61.11},
+      {"level": 5, "V2": 20.00, "V4-C": 25.00}
+    ],
+    "results": {
+      "V2": {"wins": 35, "draws": 26, "losses": 58, "unfinished": 1, "completed_score_pct": 40.3361},
+      "V4-C": {"wins": 54, "draws": 29, "losses": 32, "unfinished": 5, "completed_score_pct": 59.5652}
+    }
+  }
+}
