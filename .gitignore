@@ -198,3 +198,8 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Local release artifacts
+models/*.pt
+evidence/local/
+lab4_code_group_*.zip

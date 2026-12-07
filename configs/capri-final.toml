@@ -1,13 +1,12 @@
 # Final 781 → 512 → 128 → 64 → 1 evaluator.
 evaluator = "neural"
-checkpoint = "data/feedback-512/candidate.pt"
+checkpoint = "models/capri-final.pt"
 expected_hidden_widths = [512, 128, 64]
-# Explicit alternative: --checkpoint data/experiments/overnight-512-128-64.pt
-backend = "native-bitboards"
+backend = "sparse"
+encoder = "bitboards"
 device = "cpu"
 cpu_threads = 1
 time_budget_seconds = 5.0
-native_library = "data/inference/libcapri.so"
 
 transposition_table = true
 tt_entries = 65536

@@ -5,8 +5,7 @@ ARGS ?=
 
 .PHONY: verify native test integration train evaluate inference tournament experiments
 verify:
-	git status --short --branch
-	$(PYTHON) -c 'import sys, chess, torch, pyarrow; print(sys.version.split()[0], torch.__version__, "CUDA:", torch.cuda.is_available())'
+	$(PYTHON) -c 'import sys, chess, numpy, torch; print(sys.version.split()[0], chess.__version__, numpy.__version__, torch.__version__)'
 
 native: $(LIB)
 $(LIB): native/capri_inference.cpp
@@ -49,4 +48,4 @@ feedback-evaluate:
 
 .PHONY: capri
 capri:
-	@./scripts/capri-uci.sh $(ARGS)
+	@sh ./scripts/capri-uci.sh $(ARGS)

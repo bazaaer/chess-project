@@ -14,22 +14,30 @@ from fiveaichess.utilities.neural_model import build_model
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = ROOT / "scripts/capri-uci.sh"
+LAUNCHER = ROOT / "scripts" / ("capri-uci.bat" if os.name == "nt" else "capri-uci.sh")
 WIDTHS = (512, 128, 64)
+
+
+def launch(*args):
+    if os.name == "nt":
+        return ["cmd.exe", "/d", "/c", "call", str(LAUNCHER), *args]
+    return ["/bin/sh", str(LAUNCHER), *args]
 
 
 class FinalAgentTests(unittest.TestCase):
     def test_selected_configuration_and_missing_checkpoint_error(self):
         config = load_config(InferenceConfig, ROOT / "configs/capri-final.toml")
-        self.assertEqual(config.checkpoint, Path("data/feedback-512/candidate.pt"))
-        self.assertEqual((config.evaluator, config.backend), ("neural", "native-bitboards"))
+        self.assertEqual(config.checkpoint, Path("models/capri-final.pt"))
+        self.assertEqual((config.evaluator, config.backend), ("neural", "sparse"))
         self.assertEqual(config.expected_hidden_widths, WIDTHS)
+        self.assertEqual((config.encoder, config.device, config.time_budget_seconds), ("bitboards", "cpu", 5))
+        self.assertIsNone(config.native_library)
         self.assertTrue(config.transposition_table and config.tt_move_ordering and config.quiescence)
         self.assertEqual(sum(p.numel() for p in build_model(WIDTHS).parameters()), 474_369)
         with TemporaryDirectory() as temp:
             missing = Path(temp) / "missing.pt"
             result = subprocess.run(
-                [str(LAUNCHER), "--checkpoint", str(missing)],
+                launch("--checkpoint", str(missing)),
                 env={**os.environ, "PYTHON": sys.executable}, cwd=temp,
                 input="", capture_output=True, text=True, timeout=15,
             )
@@ -37,11 +45,9 @@ class FinalAgentTests(unittest.TestCase):
         self.assertIn(f"Checkpoint not found: {missing}", result.stderr)
         self.assertEqual(result.stdout, "")
 
-    @unittest.skipUnless(os.environ.get("CAPRI_TEST_NATIVE_LIBRARY"), "native library not selected")
     def test_final_uci_plays_independently_and_handles_terminal_positions(self):
         import torch
 
-        library = Path(os.environ["CAPRI_TEST_NATIVE_LIBRARY"]).resolve()
         with TemporaryDirectory() as temp:
             checkpoint = Path(temp) / "synthetic-512.pt"
             torch.manual_seed(42)
@@ -50,8 +56,9 @@ class FinalAgentTests(unittest.TestCase):
                 "activation": "relu", "target_scale_cp": 100.0,
                 "hidden_widths": WIDTHS, "state_dict": build_model(WIDTHS).state_dict(),
             }, checkpoint)
-            command = [str(LAUNCHER), "--checkpoint", str(checkpoint),
-                       "--native-library", str(library), "--time-budget-seconds", "1"]
+            missing_library = Path(temp) / "missing.so"
+            command = launch("--checkpoint", str(checkpoint), "--native-library",
+                             str(missing_library), "--time-budget-seconds", "1")
             with chess.engine.SimpleEngine.popen_uci(
                 command, cwd=temp, env={**os.environ, "PYTHON": sys.executable}, timeout=15,
             ) as engine:
@@ -85,7 +92,7 @@ class FinalAgentTests(unittest.TestCase):
             incompatible = Path(temp) / "legacy-128.pt"
             torch.save(build_model().state_dict(), incompatible)
             failure = subprocess.run(
-                [str(LAUNCHER), "--checkpoint", str(incompatible), "--native-library", str(library)],
+                launch("--checkpoint", str(incompatible)),
                 env={**os.environ, "PYTHON": sys.executable}, cwd=temp,
                 input="", capture_output=True, text=True, timeout=15,
             )
