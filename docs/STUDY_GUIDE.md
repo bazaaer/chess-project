@@ -11,11 +11,31 @@ flowchart LR
     B --> S["Capri search"]
     S --> T{"Terminal position?"}
     T -->|Yes| R["Mate or draw score"]
-    T -->|No, at an evaluation leaf| N["Bitboards → native FP32 MLP"]
+    T -->|No, at an evaluation leaf| N["Bitboards → NumPy sparse FP32 MLP"]
     N --> R
     R --> P["Propagate White-relative scores"]
     P --> M["UCI bestmove"]
 ```
+
+### Development path
+
+| Stage | What the project learned |
+| --- | --- |
+| 1. Material evaluation | MaterialUtility gives a transparent baseline by adding White's piece values and subtracting Black's. |
+| 2. Minimax and alpha-beta | Alternating legal moves look ahead. Alpha-beta reduces the tree while preserving the backed-up fixed-depth value. |
+| 3. Neural evaluation | A ReLU MLP learns a position score from 781 binary inputs and serves as a leaf evaluator. |
+| 4. Dataset storage | FEN Parquet, binary bitboards, bitboard Parquet and packed boards were compared on the same filtered positions, trading storage for decode throughput. |
+| 5. GPU training | Fixed Stockfish centipawn labels support supervised mini-batch regression. Compact decoding and mixed precision were explored on the RTX 3060. |
+| 6. Architecture and hyperparameters | Width, loss, batch size and learning settings affected error and throughput. Wider models generally raised per-position cost. |
+| 7. CPU backends | PyTorch, dense NumPy, sparse NumPy, incremental and native inference reused the trained weights. |
+| 8. Search optimizations | Transposition reuse, move ordering and quiescence were evaluated at searched depths and real time budgets. |
+| 9. Supervised feedback | Games generated candidate positions. Stockfish labeled positions for a warm-started model, with duplicate and held-out filtering. |
+| 10. Continued training and mixtures | V2 continued on the original data. V3 and V4 explored proportions of teacher examples and original positions. |
+| 11. Final selection | V4-C was selected using held-out error and timed play. NumPy sparse makes the production runtime easier to explain and distribute. |
+
+See the [storage and training architecture](../ARCHITECTURE.md#storage-and-shared-input)
+and the [final V4 measurements](#final-v4-model-selection) for implementation
+and experimental details.
 
 ## 1. Chess state and legal moves
 
@@ -400,26 +420,27 @@ statistically independent. [Results](#17-experimental-results)
 - Why preserve the same test split when comparing reference and candidate?
 - Why can the best checkpoint and the latest checkpoint refer to different epochs?
 
-## 15. Native CPU inference
+## 15. Sparse CPU inference
 
 **Purpose.** Search evaluates many positions per move, so per-position
 latency affects how much of the tree fits in a game clock.
 
-**Implementation.** The final `native-bitboards` path loads the network
-on the CPU and passes board masks and metadata through the Python/C++
-boundary. Native code enumerates active binary features, sums their
-first-layer weight columns, and runs the dense FP32 tail with AVX2 when
-available. Compare experimental backends separately. [Python native wrapper](../fiveaichess/neural/native_inference.py) ·
+**Implementation.** The production NumPy sparse backend enumerates active
+bitboard features and adds the associated weight vectors to the bias.
+Remaining layers multiply dense matrices in FP32. Research backends include
+an incremental accumulator and native AVX2 kernels. All reuse the checkpoint
+weights. [Sparse NumPy code](../fiveaichess/neural/cpu_inference.py) ·
 [C++ implementation](../native/capri_inference.cpp)
 
 **Worked example.** If only features 12, 72 and 768 were active in a toy
 input, the first pre-activation vector would be
 `bias + W[:,12] + W[:,72] + W[:,768]`.
 
-**Evidence and limits.** The VM screening median was 14.76 µs for
-512/128/64. A compatible shared library and the correct checkpoint are
-needed locally. Inference latency measures evaluation work and excludes
-other search costs such as legal move generation. [Screening](#architecture-screening)
+**Evidence and limits.** Native C++ measured lower evaluation latency in
+earlier VM trials. NumPy sparse keeps the active-feature operations visible
+to students, simplifies maintenance and uses the same portable installer as
+the rest of Capri. Inference latency excludes other search costs such as
+legal move generation. [Screening](#architecture-screening)
 
 **Defence questions**
 
@@ -437,8 +458,9 @@ stores their histories and teacher scores, and builds an overlay with new
 training rows and a configured original sample. Warm start keeps the
 architecture and initializes weights from the existing checkpoint. It
 then fits fixed Stockfish targets with a smaller learning rate. Match
-outcomes are used to evaluate the candidate. A reinforcement-learning
-formulation would instead optimize behavior from rewards in the environment.
+outcomes are used to evaluate the candidate. All Capri training was
+supervised. Reinforcement learning uses rewards to train behavior, and
+Capri has not been trained with that method.
 [Feedback workflow](../scripts/learn_from_play.py) ·
 [Training plan](../configs/experiments/feedback-training-512.toml)
 
@@ -447,7 +469,7 @@ If it passes duplicate and held-out filters, the target is `+1.30`
 pawn units at the standard scale. An eventual loss in the game still
 remains a separate recorded result.
 
-**Evidence and limits.** The recorded run kept 5,036 new positions and
+**Evidence and limits.** The earlier feedback run kept 5,036 new positions and
 100,000 original positions. Mixing retains exposure to old states and can
 reduce catastrophic forgetting. Placement deduplication can omit
 corrective labels for positions already in the corpus. No old-data-only
@@ -469,6 +491,8 @@ completed and unfinished games and uses color-swapped opening pairs.
 [Benchmark and scoring code](../scripts/benchmark_engine.py)
 
 ### Original training
+
+The next six subsections cover earlier phases of the VM study.
 
 | Setting or metric | VM result |
 | --- | ---: |
@@ -604,6 +628,100 @@ difference came from feedback data.
 - What is the difference between the 54.4% tournament score and the 55.83% acceptance score?
 - What additional controls would you need before attributing the difference to teacher feedback?
 
+### Final V4 model selection
+
+These final tables come from the team's VM and are preserved in
+[vm-results.json](../evidence/vm-results.json). The earlier screening and
+feedback results above describe separate runs.
+
+**Held-out regression.** All five checkpoints were evaluated on the same
+100,000 positions. Values are in centipawns.
+
+| Model | MAE | RMSE |
+| --- | ---: | ---: |
+| V1 | 73.055329 | 133.241420 |
+| V2 | 72.304075 | 132.098873 |
+| V3 | 72.321664 | 132.462001 |
+| V4-C | 70.599497 | 130.063393 |
+| V4-D | 70.303583 | 129.715676 |
+
+V2 warm-started from V1 for 17 additional epochs on 249,253,108 original
+training positions. Epoch 13 produced the best validation MAE, 72.094888 cp.
+
+**Second feedback generation.** V2 played 1,000 games at Stockfish
+skills 0–5. Stockfish 16 annotated the collected positions at skill 20,
+depth 15.
+
+| Opponent skill | Games | Positions collected |
+| --- | ---: | ---: |
+| 0 | 50 | 2,487 |
+| 1 | 100 | 5,716 |
+| 2 | 150 | 9,286 |
+| 3 | 250 | 16,246 |
+| 4 | 200 | 12,843 |
+| 5 | 250 | 15,751 |
+| Total | 1,000 | 62,329 |
+
+The collection and annotation count precedes deduplication and filtering
+against the original dataset and held-out partitions. The actual retained
+count is pending the matching VM manifest. The [evidence collector](../evidence/README.md)
+documents how to import it when available.
+
+**Feedback mixtures.** All V4 runs warm-started from V2. V4-C and V4-D
+each completed 50 epochs. The experiments held onto the feedback examples
+while increasing the original training dataset size. Optimizer update counts
+changed with the ratio, so the effect of feedback alone remains unresolved.
+
+| Model | Feedback ratio | Validation MAE (cp) | Validation RMSE (cp) |
+| --- | ---: | ---: | ---: |
+| V3 | 20% | 72.097395 | 126.740090 |
+| V4-A | 10% | 72.121282 | 126.767226 |
+| V4-B | 5% | 72.059392 | 126.670748 |
+| V4-C | 2% | 70.410625 | 124.210154 |
+| V4-D | 1% | 70.128204 | 123.817773 |
+
+**Internal play.** The 300-game round robin used 50 starting positions,
+both colors, 100 ms per move and four parallel workers.
+
+| Model | Wins | Draws | Losses | Score |
+| --- | ---: | ---: | ---: | ---: |
+| V2 | 26 | 85 | 89 | 34.25% |
+| V4-C | 78 | 93 | 29 | 62.25% |
+| V4-D | 60 | 94 | 46 | 53.50% |
+
+V4-C scored 68% against V2, V4-D scored 63.5% against V2, and V4-C scored
+56.5% directly against V4-D.
+
+**External play.** V2 and V4-C used the same openings, NumPy sparse
+and 100 ms per move. The 240 scheduled games gave each model 20 games
+per skill level.
+
+| Stockfish skill | V2 score | V4-C score |
+| --- | ---: | ---: |
+| 0 | 62.50% | 81.58% |
+| 1 | 47.50% | 77.50% |
+| 2 | 60.53% | 70.00% |
+| 3 | 27.50% | 41.67% |
+| 4 | 25.00% | 61.11% |
+| 5 | 20.00% | 25.00% |
+
+| Model | Wins | Draws | Losses | Unfinished | Completed-game score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| V2 | 35 | 26 | 58 | 1 | 40.3361% |
+| V4-C | 54 | 29 | 32 | 5 | 59.5652% |
+
+Score equals `(wins + draws/2) / (wins + draws + losses)`. Unfinished
+games remain visible in the report and are excluded from both numerator
+and denominator. V2 completed 119 games and V4-C completed 115. The
+unequal completion rate is relevant when interpreting the score.
+
+V4-D minimized validation and held-out prediction errors among these
+candidates. V4-C led the internal tournament, won its direct comparison
+with V4-D and beat V2's score at each tested Stockfish level. This supported
+selecting V4-C for timed play. The results describe the tested openings,
+opponents and settings. They provide no official Elo rating and no isolated
+estimate of the effect of teacher feedback.
+
 ## 18. Limitations and future work
 
 **Purpose.** State what the experiment supports and what evidence would
@@ -612,8 +730,8 @@ make a broader claim defensible.
 **Implementation.** The runner records openings, configurations,
 checkpoint identity and per-game outcomes. The feedback gate uses
 completed color-balanced pairs, while the reports retain unfinished
-games. The final runtime selects the accepted candidate by configuration
-and allows explicit reference selection.
+games. The final runtime selects Supervised V4-C by configuration.
+The team compared earlier checkpoints under separate experiment plans.
 [Reporting](../scripts/run_experiments.py) · [Feedback gate](../scripts/learn_from_play.py) ·
 [Final commands](../RUN.md#final-capri)
 
@@ -634,3 +752,16 @@ alternatives remain available for study.
 - Which measurement would you collect to separate model cost from search effectiveness?
 - What variation in openings, budgets and opponents would you need for a stronger conclusion?
 - How would a reward-driven study define its objective and differ from the present workflow?
+
+## Presentation and technical discussion
+
+For a five-minute presentation, show a board encoding and leaf score,
+walk through one alpha-beta decision, explain the teacher labels and use
+the timed-play results to justify V4-C. The [demo notebook](../Capri_Demo.ipynb)
+includes examples for each part.
+
+For a ten-minute technical discussion, trace UCI through legal move
+generation and the sparse first layer. Use the questions in sections 5–8
+to explain ordering, transpositions, tactical horizons and draws. Close
+with the fixed-label loss, how held-out positions were kept separate, and
+why the feedback mixtures cannot isolate a single training effect.

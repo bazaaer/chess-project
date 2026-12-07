@@ -4,53 +4,93 @@ Start in the repository root, where `pyproject.toml` is located. Use Bash on Lin
 
 ## Final Capri
 
-### Prepare the training VM worktree
+The final profile uses Supervised V4-C with NumPy sparse inference and a
+five-second hard time budget. Python 3.10+ and the `[neural]` extra provide
+python-chess, NumPy, CPU PyTorch for checkpoint loading, and the TOML
+fallback on Python 3.10. A compiler, CUDA, Stockfish and training data are
+required only for their respective optional workflows.
 
-From the repository at `~/ai-project`, create a separate worktree and link the
-two trained checkpoints. The launcher defaults to the existing shared
-interpreter at `~/ai-project/.venv/bin/python`. Model files remain at their
-original locations. Production inference needs the checkpoints and a
-native build, so this setup leaves the training dataset in place.
+### Install Capri on Linux
+
+Run this from the project root in a checkout or extracted submission.
 
 ```bash
-cd "$HOME/ai-project"
-git fetch origin alec/final-consolidation
-git worktree add --detach "$HOME/capri-final-run" FETCH_HEAD
+python3 -m venv .venv
+.venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.4'
+.venv/bin/python -m pip install -e '.[neural]'
+make verify
+```
+
+On Ubuntu, install your Python version's venv support if `python3 -m venv`
+asks for it. If Make is unavailable, the launcher can be run directly with
+`sh scripts/capri-uci.sh`. Set `PYTHON` to an absolute interpreter path for
+a venv outside the project. Set `PYTHON` for `make verify` on its command line.
+An extracted submission already includes its checkpoint. For a fresh Git
+worktree on the training VM, copy it as shown below.
+
+### Install the checkpoint on the VM
+
+Run the following in Bash. The detached worktree keeps the existing VM
+checkout and its environment in place. Use a new directory if the given
+worktree path already exists.
+
+```bash
+(
+  set -eu
+  cd "$HOME/ai-project"
+  git fetch origin alec/final-consolidation
+  git worktree add --detach "$HOME/capri-final-run" FETCH_HEAD
+  cd "$HOME/capri-final-run"
+  source_model="$HOME/ai-project/data/experiments/supervised-v4-C.pt"
+  test -f "$source_model"
+  test ! -e models/capri-final.pt
+  test ! -L models/capri-final.pt
+  cp -- "$source_model" models/capri-final.pt
+  sha256sum "$source_model" models/capri-final.pt
+)
 cd "$HOME/capri-final-run"
-
-mkdir -p data/feedback-512 data/experiments
-test -r "$HOME/capri-feedback-run/data/feedback-512/candidate.pt"
-test -r "$HOME/ai-project/data/experiments/overnight-512-128-64.pt"
-ln -s "$HOME/capri-feedback-run/data/feedback-512/candidate.pt" data/feedback-512/candidate.pt
-ln -s "$HOME/ai-project/data/experiments/overnight-512-128-64.pt" \
-    data/experiments/overnight-512-128-64.pt
-
-export PYTHON="$HOME/ai-project/.venv/bin/python"
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-make verify native
-make integration
 ```
 
-If the original checkpoint has been stored elsewhere, use its actual path as
-the link source. Use `PYTHON=/path/to/python make capri` to select another
-existing interpreter. A missing selected checkpoint or incompatible
-architecture produces a startup error. The final configuration expects
-the 781 → 512 → 128 → 64 → 1 network with ReLU and 474,369 parameters.
+The digests must match. Then [install the Linux runtime](#install-capri-on-linux)
+in this worktree. The expected model has 781 inputs, three ReLU hidden layers
+of width 512, 128 and 64, and one White-relative output. Startup checks the
+checkpoint's encoding and expected hidden widths. The trained checkpoint is
+authoritative for its weights, feature semantics and output units.
 
-### Start the candidate or explicitly select the reference
+### Install Capri on Windows
 
-```bash
-make capri
-make capri ARGS='--checkpoint data/experiments/overnight-512-128-64.pt'
-make capri ARGS='--time-budget-seconds 0.1'
+Run these commands in PowerShell from the project root. Install Python
+3.12 and use the Python Launcher, or substitute your Python 3.10+ command.
+
+```powershell
+py -3.12 -m venv .venv
+$python = ".\.venv\Scripts\python.exe"
+& $python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.4"
+& $python -m pip install -e ".[neural]"
+& $python -c "import chess, numpy, torch; print(chess.__version__, numpy.__version__, torch.__version__)"
 ```
 
-The first command launches the candidate. Run the alternatives separately
-after exiting the engine with `quit`. The same optimized search and native
-backend serve both checkpoints. The default hard ceiling is five seconds
-per move. A smaller requested move time further restricts that ceiling.
+The extracted submission includes `models\capri-final.pt`. For a Git
+checkout, transfer the trained file from the VM. Set `$sourceModel` to
+the transferred file, then run these commands from the project root.
 
-In a running UCI session enter these lines one at a time. Wait for
+```powershell
+if (Test-Path "models\capri-final.pt") { throw "Production checkpoint already exists" }
+Copy-Item -LiteralPath $sourceModel -Destination "models\capri-final.pt"
+Get-FileHash -Algorithm SHA256 $sourceModel, "models\capri-final.pt"
+('uci', 'isready', 'quit') | & ".\scripts\capri-uci.bat"
+```
+
+Compare the digest to `sha256sum` on the VM. Use `scripts\capri-uci.bat`
+to start an interactive UCI session.
+
+### Start and verify the engine
+
+On Linux, use `make capri` or `sh scripts/capri-uci.sh`. To set a smaller
+hard time ceiling for one session, use
+`make capri ARGS='--time-budget-seconds 0.1'`. A missing checkpoint or
+unsupported architecture causes a startup diagnostic on standard error.
+In a running UCI session, enter these lines one at a time and wait for
 `uciok`, `readyok` and each `bestmove` where applicable.
 
 ```text
@@ -62,42 +102,87 @@ position startpos moves e2e4
 go nodes 5000
 position fen 7k/5Q2/6K1/8/8/8/8/8 w - - 0 1
 go movetime 100
+position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1
+go depth 1
 quit
 ```
 
-`depth` counts plies in the main search and `nodes` also counts
-quiescence visits. `movetime` uses milliseconds. All remain subject to
-the hard time ceiling. A terminal position returns `bestmove 0000`.
-Use standard start plus played moves if you want the engine to see
-earlier repetitions. A valid standalone FEN supplies the position and
-halfmove clock at game start.
+`depth` counts main-search plies. `nodes` also counts quiescence visits.
+`movetime` uses milliseconds. All remain subject to the hard time
+ceiling. A terminal position returns `bestmove 0000`. Use standard start
+plus played moves to expose earlier repetitions. A standalone FEN
+supplies only its position and clocks.
 
-### Play against Stockfish
+Run the portable test suite from the root with
+`.venv/bin/python -m unittest discover -s tests -p test_final_agent.py -v`.
+On Windows use `& $python -m unittest discover -s tests -p test_final_agent.py -v`.
+These tests use temporary fixtures. To verify the actual installed model
+from a different directory on Linux, run this from the project root.
 
-On Linux, point the `stockfish` setting in
-`configs/experiments/final-stockfish.toml` at the local binary if it differs
-from `/usr/games/stockfish`. The example runner plays from the standard
-position with swapped colors at depth 2 and 100 ms. Its report includes
-Stockfish Skill Level 0 and MaterialUtility as an additional baseline.
+```bash
+.venv/bin/python - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import sys
+import chess
+import chess.engine
+import torch
+
+assert torch.version.cuda is None
+launcher = Path("scripts/capri-uci.sh").resolve()
+with TemporaryDirectory() as outside:
+    env = {**os.environ, "PYTHON": sys.executable}
+    with chess.engine.SimpleEngine.popen_uci(["sh", str(launcher)], cwd=outside, env=env) as engine:
+        engine.ping()
+        assert "capri-final" in engine.id["name"]
+        positions = [
+            (chess.Board(), chess.engine.Limit(depth=2)),
+            (chess.Board("r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1"), chess.engine.Limit(nodes=200)),
+            (chess.Board(), chess.engine.Limit(time=0.1)),
+        ]
+        for board, limit in positions:
+            move = engine.play(board, limit).move
+            assert move in board.legal_moves
+            print(board.fen(), board.san(move))
+        for fen in ("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"):
+            assert engine.play(chess.Board(fen), chess.engine.Limit(depth=1)).move in (None, chess.Move.null())
+print("Real checkpoint: legal moves and terminal UCI replies verified.")
+PY
+```
+
+### Run the notebook and optional workflows
+
+Install `jupyter` and `matplotlib` in the same venv and open
+[Capri_Demo.ipynb](Capri_Demo.ipynb). Run all cells in order. With the
+installed model, the default CPU notebook demonstrates evaluation, legal
+move selection and the historical results. Optional learning and
+Stockfish cells start disabled.
+
+```bash
+.venv/bin/python -m pip install jupyter matplotlib
+.venv/bin/python -m jupyter notebook Capri_Demo.ipynb
+```
+
+Install `.[training]` separately for dataset preprocessing, training and
+full dataset tests. For repository tests with an optional native build, use
+`make integration`. Stockfish is needed for teacher annotation and
+Stockfish matches. For a small optional match, update the local executable
+in `configs/experiments/final-stockfish.toml`, then run:
 
 ```bash
 make experiments ARGS='configs/experiments/final-stockfish.toml data/final-stockfish'
 make report ARGS='data/final-stockfish/report.json'
 ```
 
-### Register the final engine in En Croissant on Linux
+### Register Capri in a UCI GUI
 
-1. On the machine running En Croissant, complete the worktree setup and use
-   `printf 'uci\nisready\nquit\n' | ./scripts/capri-uci.sh` to verify the launcher.
-   It resolves the checkout from its own location, including when started
-   with a different working directory.
-2. Run En Croissant once and close it. Print the absolute launcher path
-   with `realpath scripts/capri-uci.sh`.
-3. Open `~/.local/share/org.encroissant.app/engines/engines.json`. Append the
-   object below to the existing JSON array and replace its path with the
-   one printed above. If you have no existing engines file, put the object
-   in a JSON array with square brackets. Keep a comma between existing
-   objects and the new entry.
+Use the absolute launcher path on the machine running the GUI. On Linux,
+run `chmod +x scripts/capri-uci.sh` after extraction if executable
+permissions were lost. To register the shell wrapper in En Croissant,
+close the GUI and append this example object to its
+`~/.local/share/org.encroissant.app/engines/engines.json` array. Use the
+path printed by `realpath scripts/capri-uci.sh`.
 
 ```json
 {
@@ -105,21 +190,45 @@ make report ARGS='data/final-stockfish/report.json'
   "id": "461cb863-68d6-46dd-9285-f89e842f8292",
   "name": "Capri Final",
   "version": "1.0",
-  "path": "/home/USER/capri-final-run/scripts/capri-uci.sh",
+  "path": "/absolute/path/to/Capri/scripts/capri-uci.sh",
   "loaded": true,
   "settings": []
 }
 ```
 
-4. Restart En Croissant and choose **Capri Final** for analysis or as a
-   player in a new game. For a match, add the Stockfish executable as a
-   second local engine and assign one engine to each color. Set the game
-   clock in the GUI. A GUI running on a separate machine needs its own
-   executable path and runtime access to the checkpoints. To host the
-   reference as a second engine, create an executable wrapper calling
-   the same absolute launcher with
-   `--checkpoint data/experiments/overnight-512-128-64.pt` and give that
-   wrapper a different JSON name and UUID.
+On Windows use the absolute `capri-uci.bat` path. For En Croissant the
+corresponding settings directory is
+`%APPDATA%\org.encroissant.app\engines`. Escape backslashes in JSON.
+Both launchers resolve the project root from their own path. Restart the
+GUI to use **Capri Final** for analysis or as a player.
+
+### Package and verify the submission
+
+First [collect the compact VM evidence](evidence/README.md) if the input
+artifacts are available. Supply your assigned numeric group when asked.
+Run this from the final worktree. Packaging validates the regular model file
+and builds a ZIP with normalized entry order, timestamps and permissions.
+
+```bash
+read -r -p 'Lab group number: ' GROUP_NUMBER
+SOURCE_MODEL="$HOME/ai-project/data/experiments/supervised-v4-C.pt"
+DIGEST=$(sha256sum "$SOURCE_MODEL") && DIGEST=${DIGEST%% *}
+.venv/bin/python -m scripts.package_submission "$GROUP_NUMBER" --expected-sha256 "$DIGEST"
+ARCHIVE="$PWD/lab4_code_group_${GROUP_NUMBER}.zip"
+mkdir -p "$HOME/capri-submission-check"
+VERIFY_DIR=$(mktemp -d "$HOME/capri-submission-check/extract.XXXXXX")
+.venv/bin/python -m zipfile -t "$ARCHIVE"
+.venv/bin/python -m zipfile -e "$ARCHIVE" "$VERIFY_DIR"
+cd "$VERIFY_DIR"
+sha256sum models/capri-final.pt
+```
+
+Confirm the hash equals `$DIGEST`. Install a fresh venv in the extracted
+directory using the Linux or Windows instructions above. Run the real-model
+UCI check and the notebook from that directory. The archive keeps source,
+configuration, tests, documentation, compact evidence and the selected
+checkpoint. Datasets, intermediate weights, build products, environments
+and Git metadata are excluded.
 
 ## Framework, earlier configurations and experiments
 

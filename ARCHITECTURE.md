@@ -9,15 +9,20 @@ mate scores.
 
 ## Final runtime and repository layout
 
-`configs/capri-final.toml` selects the feedback candidate and validates its
-512/128/64 hidden widths. This production profile uses the same optimized
-search for the reference checkpoint when selected explicitly. The UCI
-engine accepts a standard start, valid FEN, or position plus game history.
-The search chooses from the legal moves of the supplied board.
+`configs/capri-final.toml` selects Supervised V4-C from `models/capri-final.pt`
+and checks the expected 512/128/64 hidden widths. The model was trained using
+Adam and Huber loss on White-relative teacher targets. The checkpoint
+defines the model architecture, feature encoding and target scale.
+
+The UCI engine accepts a standard start, valid FEN, or position plus game
+history. It searches legal moves with minimax, alpha-beta pruning, iterative
+deepening, transposition reuse, ordered moves and quiescence. Each move
+is subject to a five-second ceiling and any stricter time, depth or node
+budget.
 
 | Responsibility | Location |
 | --- | --- |
-| Production launcher and config | `scripts/capri-uci.sh`, `configs/capri-final.toml`, `Makefile` |
+| Production launcher and config | `scripts/capri-uci.sh`, `scripts/capri-uci.bat`, `configs/capri-final.toml`, `Makefile` |
 | Legal board state and UCI messages | `fiveaichess/engines/`, using python-chess |
 | Minimax, alpha-beta, move ordering, TT and quiescence | `fiveaichess/agents/` |
 | Model, checkpoint validation and White-relative scores | `fiveaichess/utilities/` |
@@ -27,13 +32,17 @@ The search chooses from the legal moves of the supplied board.
 | Feedback generation, annotation and overlay | `scripts/learn_from_play.py`, `fiveaichess/neural/iterative_data.py` |
 | Benchmarks, reports and historical experiment plans | `scripts/benchmark_*.py`, `scripts/run_experiments.py`, `configs/experiments/` |
 
-The final runtime reads the checkpoint and native shared library. PyTorch
-loads the checkpoint and NumPy supplies native buffers. Game search
-and evaluation run on the CPU. Dataset processing, GPU training,
-Stockfish and the research backends are separate workflows. The unchanged
-inference and search paths are illustrated in the [study guide](docs/STUDY_GUIDE.md).
-Its [experimental results](docs/STUDY_GUIDE.md#17-experimental-results)
-connect the selected architecture and checkpoint to the supplied VM runs.
+PyTorch loads the checkpoint on the CPU. NumPy sparse walks the bitboards
+to find active binary features, adds their weight vectors to the first
+layer's bias and runs the remaining dense layers in FP32. The native
+implementation measured lower latency in earlier VM tests. NumPy sparse
+keeps the production implementation readable and maintainable with ordinary
+Python packages across platforms. The training data pipeline, CUDA,
+Stockfish and the C++ backend remain optional workflows.
+
+The [study guide](docs/STUDY_GUIDE.md) follows the development from
+MaterialUtility through V4-C. The [VM result record](evidence/vm-results.json)
+keeps the documented historical measurements and test conditions.
 
 ## Configuration and reproducibility
 
@@ -41,6 +50,7 @@ connect the selected architecture and checkpoint to the supplied VM runs.
 | --- | --- |
 | `configs/preprocessing.toml` | Local input and output, source score convention, format, Parquet compression, depth filter, sample and storage limits, split percentages, seed, workers and batch/shard sizes |
 | `configs/training.toml` | Dataset, MLP widths, ReLU, device and precision, optimizer, loss and target units, sampling, batch transfer, checkpoint and early stopping |
+| `configs/capri-final.toml` | Production evaluator, CPU sparse backend, bitboard encoder, checkpoint and search budget |
 | `configs/inference.toml` | Evaluator, checkpoint, CPU threads, encoder, move budget, adaptive stopping and optional JSONL telemetry |
 | `configs/experiments/` | Four matched FP32 architecture configurations and an RTX 3060 mixed-precision experiment |
 
